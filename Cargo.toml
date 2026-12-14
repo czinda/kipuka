@@ -67,6 +67,7 @@ sha2 = "0.11"
 hmac = "0.13"
 hex = "0.4"
 subtle = "2"
+zeroize = "1"
 
 # Error handling
 thiserror = "2"
@@ -152,6 +153,7 @@ sha2.workspace = true
 hmac.workspace = true
 hex.workspace = true
 subtle.workspace = true
+zeroize.workspace = true
 thiserror.workspace = true
 anyhow.workspace = true
 chrono.workspace = true

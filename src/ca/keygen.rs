@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tracing::{debug, info};
+use zeroize::Zeroizing;
 
 /// Errors during key generation.
 #[derive(Debug, Error)]
@@ -41,7 +42,7 @@ pub enum KeyGenError {
 /// Covers classical (RSA, ECDSA), post-quantum (ML-DSA FIPS 204, ML-KEM
 /// FIPS 203), and composite hybrid algorithms per
 /// draft-ietf-lamps-pq-composite-sigs-19.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum KeyType {
     /// RSA with specified bit length (2048, 3072, 4096).
@@ -107,7 +108,7 @@ pub enum ClassicalSigningAlg {
 }
 
 /// Supported elliptic curves for ECDSA.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EcCurve {
     /// NIST P-256 (secp256r1).
     P256,
@@ -163,9 +164,14 @@ pub struct KeyGenResult {
     /// DER-encoded public key (SubjectPublicKeyInfo) for certificate issuance.
     pub public_key_der: Vec<u8>,
     /// DER-encoded private key (PKCS#8) for delivery to the client.
+    ///
     /// This is the unencrypted form; the caller is responsible for
     /// wrapping it in CMS EnvelopedData for secure delivery per RFC 7030 §4.4.
-    pub private_key_der: Vec<u8>,
+    ///
+    /// Held in [`Zeroizing`] so the subscriber's private key is scrubbed from
+    /// the heap on drop rather than lingering after the response is written
+    /// (NIAP CA PP FCS_CKM.4, destruction of plaintext key material).
+    pub private_key_der: Zeroizing<Vec<u8>>,
     /// Key type that was generated.
     pub key_type: KeyType,
 }
@@ -239,6 +245,16 @@ pub fn generate_key_pair(
     config: &KeyGenConfig,
 ) -> Result<KeyGenResult, KeyGenError> {
     validate_key_type(key_type)?;
+
+    // Policy gate (NIAP CA PP FCS_CKM.1): only generate key types the
+    // deployment has explicitly allowed.  Previously `allowed_types` was
+    // populated but never consulted, so any syntactically valid key type was
+    // generated regardless of configuration.
+    if !config.allowed_types.contains(key_type) {
+        return Err(KeyGenError::UnsupportedKeyType(format!(
+            "{key_type:?} is not in the configured allowed_types for this deployment"
+        )));
+    }
 
     if config.use_hsm {
         generate_hsm_key(key_type)
@@ -390,9 +406,10 @@ where
         .map_err(|e| KeyGenError::SoftwareError(format!("SPKI extraction: {e}")))?;
 
     // PKCS#8 DER = unencrypted private key for client delivery.
-    let private_key_der = pkey
-        .to_pkcs8_der()
-        .map_err(|e| KeyGenError::SoftwareError(format!("PKCS#8 extraction: {e}")))?;
+    let private_key_der = Zeroizing::new(
+        pkey.to_pkcs8_der()
+            .map_err(|e| KeyGenError::SoftwareError(format!("PKCS#8 extraction: {e}")))?,
+    );
 
     info!(
         key_type = ?key_type,
@@ -426,9 +443,11 @@ where
         .map_err(|e| KeyGenError::SoftwareError(format!("PQC SPKI extraction: {e}")))?;
 
     // PKCS#8 DER via BackendPrivateKey::to_der().
-    let private_key_der = backend_key
-        .to_der()
-        .map_err(|e| KeyGenError::SoftwareError(format!("PQC PKCS#8 extraction: {e}")))?;
+    let private_key_der = Zeroizing::new(
+        backend_key
+            .to_der()
+            .map_err(|e| KeyGenError::SoftwareError(format!("PQC PKCS#8 extraction: {e}")))?,
+    );
 
     info!(
         key_type = ?key_type,

@@ -175,10 +175,7 @@ pub async fn post_star_order(
     let order = star_manager
         .create_order(
             identity.clone(),
-            format!(
-                "{:?}",
-                super::serverkeygen::detect_key_type_from_csr(&csr_der)
-            ),
+            super::serverkeygen::describe_csr_key_algorithm(&csr_der),
             serde_json::to_string(&profile).map_err(|e| KipukaError::Internal(e.to_string()))?,
             renewal_interval_secs,
             lifetime_days,
