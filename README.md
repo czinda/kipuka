@@ -22,8 +22,12 @@ inspired by the [Akamu](https://codeberg.org/abbra/akamu) ACME server.
 ### EST Protocol (RFC 7030)
 - **All six EST operations**: `/cacerts`, `/simpleenroll`, `/simplereenroll`,
   `/fullcmc`, `/serverkeygen`, `/csrattrs`
-- **Server-side key generation** (`/serverkeygen`): RSA, ECDSA, ML-DSA, ML-KEM
-  with encrypted private key return via CMS EnvelopedData
+- **Server-side key generation** (`/serverkeygen`, opt-in via `[est].serverkeygen`,
+  off by default): RSA, ECDSA and ML-DSA keys generated in software or inside a
+  PKCS#11 token (`[hsm].serverkeygen`); ML-KEM through the Dogtag KRA path only.
+  The private key is returned as cleartext PKCS#8 inside TLS, or as CMS
+  EnvelopedData addressed to the requester when `[est].serverkeygen_encrypt_key`
+  is set
 - **Full CMC support** (`/fullcmc`): RFC 5272 PKIData/PKIResponse via synta-cmc
 - **Experimental CMS-wrapped endpoints**: `/cms/simpleenroll`, `/cms/simplereenroll`,
   `/cms/serverkeygen`, `/cms/fullcmc` for CMS-wrapped EST operations
