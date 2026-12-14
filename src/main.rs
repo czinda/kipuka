@@ -160,13 +160,17 @@ async fn run() -> Result<(), String> {
         cas.insert(ca_cfg.id.clone(), ca_state);
     }
 
-    // ── OTP store ────────────────────────────────────────────────────────────
-    let otp_store = if config.otp.enabled {
-        tracing::info!("initializing OTP store");
-        Some(kipuka_otp::OtpStore::placeholder())
-    } else {
-        None
-    };
+    // ── OTP ──────────────────────────────────────────────────────────────────
+    //
+    // OTP authentication is served directly from the `otp_tokens` table by
+    // `auth::otp::validate_otp` (SHA-256 hashed tokens, constant-time compare,
+    // atomic single-use consume).  There is no separate store object to build:
+    // an `OtpStore::placeholder()` used to be constructed here and stashed on
+    // AppState, but nothing ever read it, which made OTP look unimplemented
+    // when it was in fact working.
+    if config.otp.enabled {
+        tracing::info!("OTP enrollment authentication enabled");
+    }
 
     // ── HSM context ──────────────────────────────────────────────────────────
     let hsm = if let Some(hsm_cfg) = config.hsm.as_ref() {
@@ -285,12 +289,6 @@ async fn run() -> Result<(), String> {
         .cas(cas)
         .default_ca_id(default_ca_id)
         .audit(audit.clone());
-
-    let state = if let Some(otp) = otp_store {
-        state.otp_store(otp)
-    } else {
-        state
-    };
 
     let hsm_for_tls = hsm.clone();
     let state = if let Some(h) = hsm {
@@ -768,7 +766,7 @@ fn spawn_background_tasks(state: AppState) {
     }
 
     // ── OTP cleanup ──────────────────────────────────────────────────────
-    if state.otp_store.is_some() {
+    if state.config.otp.enabled {
         let otp_cleanup_secs = state.config.otp.cleanup_interval_secs;
         let state = state.clone();
         tokio::spawn(async move {
