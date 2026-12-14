@@ -139,7 +139,7 @@ async fn enabling_encryption_wraps_the_key_for_the_requester() {
     );
 
     // The part must be a real EnvelopedData the requester can open.
-    let mut cms = openssl::cms::CmsContentInfo::from_der(&key_part.1)
+    let cms = openssl::cms::CmsContentInfo::from_der(&key_part.1)
         .expect("the key part must be a CMS ContentInfo");
     let decrypted = cms
         .decrypt(&client_key, &client_cert)

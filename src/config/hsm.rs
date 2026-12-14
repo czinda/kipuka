@@ -50,6 +50,21 @@ pub struct HsmConfig {
     /// Absolute path to the PKCS#11 shared library (`.so` / `.dylib` / `.dll`).
     pub library_path: String,
 
+    /// Generate EST `/serverkeygen` subscriber keys inside the HSM.
+    ///
+    /// When unset (the default) subscriber keys are generated in software even
+    /// though a token is configured, because the token protects the CA key and
+    /// need not be on the enrollment path. When set, each subscriber key is
+    /// generated as a sensitive, extractable session object and leaves the
+    /// token only wrapped under an AES key-encryption key the token generated.
+    ///
+    /// This costs a key-pair generation and a wrap per enrollment, which on a
+    /// network HSM is considerably slower than generating in software, so it is
+    /// a deliberate choice rather than an implied consequence of `[hsm]` being
+    /// present.
+    #[serde(default)]
+    pub serverkeygen: bool,
+
     /// PKCS#11 user PIN for session login.
     ///
     /// Supports secret prefixes: `env:VAR`, `file:/path`, `prompt:Label`,

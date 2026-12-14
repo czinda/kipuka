@@ -138,7 +138,7 @@ impl TestServer {
 
         let audit = Arc::new(AuditState::new());
 
-        let mut builder = AppStateBuilder::new()
+        let builder = AppStateBuilder::new()
             .config(Arc::new(config))
             .secrets(secrets)
             .db(db)

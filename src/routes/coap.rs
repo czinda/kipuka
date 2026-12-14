@@ -441,9 +441,10 @@ fn handle_serverkeygen(
     let key_type = crate::routes::serverkeygen::negotiate_key_type(csr_der)
         .map_err(|e| CoapError::InvalidMessage(e.to_string()))?;
 
-    let keygen_config = crate::ca::keygen::KeyGenConfig::default();
-    let keygen_result = crate::ca::keygen::generate_key_pair(&key_type, &keygen_config)
-        .map_err(|e| CoapError::Internal(format!("key generation failed: {e}")))?;
+    let keygen_config = crate::routes::serverkeygen::keygen_config(state);
+    let keygen_result =
+        crate::ca::keygen::generate_key_pair(&key_type, &keygen_config, state.hsm.as_deref())
+            .map_err(|e| CoapError::Internal(format!("key generation failed: {e}")))?;
 
     let new_csr_der = crate::routes::serverkeygen::build_keygen_csr(
         csr_der,

@@ -500,7 +500,8 @@ pub async fn post_cms_serverkeygen(
     let key_type = super::serverkeygen::negotiate_key_type(csr_template)?;
     let generated = crate::ca::keygen::generate_key_pair(
         &key_type,
-        &crate::ca::keygen::KeyGenConfig::default(),
+        &super::serverkeygen::keygen_config(&state),
+        state.hsm.as_deref(),
     )
     .map_err(|e| KipukaError::Ca(format!("CMS key generation failed: {e}")))?;
     let new_csr = super::serverkeygen::build_keygen_csr(

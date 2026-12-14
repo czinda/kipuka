@@ -18,3 +18,4 @@ rustls.workspace = true
 
 openssl = "0.10"
 percent-encoding = "2"
+zeroize.workspace = true

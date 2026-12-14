@@ -1527,6 +1527,7 @@ dependencies = [
  "thiserror",
  "tracing",
  "url",
+ "zeroize",
 ]
 
 [[package]]

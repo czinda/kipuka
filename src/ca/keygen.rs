@@ -242,6 +242,7 @@ impl Default for KeyGenConfig {
 pub fn generate_key_pair(
     key_type: &KeyType,
     config: &KeyGenConfig,
+    hsm: Option<&kipuka_hsm::HsmContext>,
 ) -> Result<KeyGenResult, KeyGenError> {
     validate_key_type(key_type)?;
 
@@ -256,7 +257,12 @@ pub fn generate_key_pair(
     }
 
     if config.use_hsm {
-        generate_hsm_key(key_type)
+        let hsm = hsm.ok_or_else(|| {
+            KeyGenError::HsmError(
+                "HSM-backed server-side key generation is enabled but no HSM is configured".into(),
+            )
+        })?;
+        generate_hsm_key(key_type, hsm)
     } else {
         generate_software_key(key_type)
     }
@@ -462,24 +468,46 @@ where
     })
 }
 
-/// Generate a key pair in an HSM via PKCS#11.
+/// Generate a key pair inside an HSM via PKCS#11 and export it for delivery.
 ///
-/// ML-DSA: requires HSM firmware with FIPS 204 support.
-/// - Thales Luna 7.x+ and Entrust nShield 5+ support ML-DSA via
-///   CKM_ML_DSA_KEY_PAIR_GEN (vendor-defined mechanism IDs).
-/// - Kryoptic supports ML-DSA via software PKCS#11 module.
-/// - Utimaco CryptoServer Se Gen2 supports ML-DSA.
+/// The key is generated as a sensitive, extractable session object and leaves
+/// the token only wrapped under an AES key-encryption key the token itself
+/// generated; see [`kipuka_hsm::subscriber`] for the attribute template, the
+/// contrast with CA keys, and the residual exposure while the response is
+/// built.
 ///
-/// ML-KEM: requires HSM firmware with FIPS 203 support.
-/// - Key encapsulation uses CKM_ML_KEM_KEY_PAIR_GEN.
-/// - Generated keys are stored in HSM with CKA_EXTRACTABLE=false
-///   for archival; decapsulation key is wrapped for client delivery.
-fn generate_hsm_key(key_type: &KeyType) -> Result<KeyGenResult, KeyGenError> {
-    info!(key_type = ?key_type, "HSM key generation requested");
+/// Post-quantum subscriber keys are not available on this path: no provider in
+/// the supported set advertises ML-DSA or ML-KEM key-pair generation together
+/// with wrap-out, so they stay on the software path.
+fn generate_hsm_key(
+    key_type: &KeyType,
+    hsm: &kipuka_hsm::HsmContext,
+) -> Result<KeyGenResult, KeyGenError> {
+    use kipuka_hsm::key::{EcdsaCurve as HsmCurve, KeyAlgorithm};
 
-    Err(KeyGenError::HsmError(
-        "PKCS#11 PQC key generation pending kipuka-hsm integration".into(),
-    ))
+    let algorithm = match key_type {
+        KeyType::Rsa(bits) => KeyAlgorithm::Rsa(*bits),
+        KeyType::Ecdsa(EcCurve::P256) => KeyAlgorithm::Ecdsa(HsmCurve::P256),
+        KeyType::Ecdsa(EcCurve::P384) => KeyAlgorithm::Ecdsa(HsmCurve::P384),
+        other => {
+            return Err(KeyGenError::UnsupportedKeyType(format!(
+                "{other:?} is not available for HSM-backed server-side key generation; \
+                 configure a software-backed label for post-quantum subscriber keys"
+            )));
+        }
+    };
+
+    info!(key_type = ?key_type, "generating subscriber key pair in HSM");
+
+    let generated = hsm
+        .generate_subscriber_key(algorithm)
+        .map_err(|e| KeyGenError::HsmError(e.to_string()))?;
+
+    Ok(KeyGenResult {
+        public_key_der: generated.public_key_spki_der,
+        private_key_der: generated.private_key_pkcs8_der,
+        key_type: key_type.clone(),
+    })
 }
 
 /// Map a composite ML-DSA key type to the OID sub-arc per

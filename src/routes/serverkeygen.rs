@@ -433,9 +433,10 @@ pub async fn post_serverkeygen(
     );
 
     // Step 2: Generate the key pair.
-    let keygen_config = crate::ca::keygen::KeyGenConfig::default();
-    let keygen_result = crate::ca::keygen::generate_key_pair(&key_type, &keygen_config)
-        .map_err(|e| KipukaError::Ca(format!("software key generation failed: {e}")))?;
+    let keygen_config = keygen_config(&state);
+    let keygen_result =
+        crate::ca::keygen::generate_key_pair(&key_type, &keygen_config, state.hsm.as_deref())
+            .map_err(|e| KipukaError::Ca(format!("key generation failed: {e}")))?;
 
     // Step 3: Extract the subject from the template CSR and build a new CSR
     // with the generated public key, signed by the generated private key.
@@ -531,6 +532,23 @@ pub async fn post_serverkeygen(
         .await;
 
     Ok(resp)
+}
+
+/// Build the key-generation configuration for this deployment.
+///
+/// `use_hsm` follows `[hsm].serverkeygen`. Previously every call site passed
+/// `KeyGenConfig::default()`, which hardcoded `use_hsm: false` with no
+/// configuration path to change it, so the HSM key-generation branch was
+/// unreachable no matter how the token was set up.
+pub(crate) fn keygen_config(state: &AppState) -> crate::ca::keygen::KeyGenConfig {
+    crate::ca::keygen::KeyGenConfig {
+        use_hsm: state
+            .config
+            .hsm
+            .as_ref()
+            .is_some_and(|hsm| hsm.serverkeygen),
+        ..crate::ca::keygen::KeyGenConfig::default()
+    }
 }
 
 /// Prepare the private-key part of a `/serverkeygen` response.
