@@ -22,6 +22,7 @@
 pub mod block;
 pub mod content_format;
 pub mod dtls;
+pub mod multipart;
 pub mod server;
 
 pub use server::{AuditInfo, CoapDtlsServer, EstHandler, EstResponse};
