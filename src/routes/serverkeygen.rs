@@ -381,6 +381,23 @@ pub async fn post_serverkeygen(
             resp.headers_mut().insert(header::CONTENT_TYPE, hv);
         }
 
+        // Inventory the generated key. The KRA archived it through the CA
+        // connector, so record that authority's identifier; kipuka keeps no
+        // copy of the key itself.
+        crate::db::enrollment::record_server_generated_key(
+            &state,
+            ca_id,
+            Some(&label.label),
+            &format!("{:?}", auth.0.method),
+            identity,
+            &csr_der,
+            &key_type,
+            &crate::db::enrollment::KeyArchival::External {
+                archive_id: sskg_result.request_id.clone(),
+            },
+        )
+        .await?;
+
         state
             .record_audit_event(
                 "serverkeygen_success",
@@ -484,6 +501,20 @@ pub async fn post_serverkeygen(
         resp.headers_mut().insert(header::CONTENT_TYPE, hv);
     }
 
+    // Inventory the generated key. Nothing escrows it on this path, so the
+    // row records that no copy exists rather than implying recoverability.
+    crate::db::enrollment::record_server_generated_key(
+        &state,
+        ca_id,
+        Some(&label.label),
+        &format!("{:?}", auth.0.method),
+        identity,
+        &csr_der,
+        &key_type,
+        &crate::db::enrollment::KeyArchival::NotArchived,
+    )
+    .await?;
+
     state
         .record_audit_event(
             "serverkeygen_success",
@@ -510,6 +541,34 @@ pub(crate) fn build_keygen_csr(
     public_key_der: &[u8],
     private_key_pkcs8_der: &[u8],
 ) -> Result<Vec<u8>, KipukaError> {
+    // The local path certifies a generated key by rebuilding a self-signed
+    // PKCS#10 around it and feeding that to the shared issuance chokepoint,
+    // which enforces proof-of-possession. A key-encapsulation key cannot sign,
+    // so that round-trip is impossible for ML-KEM: the CSR could not be signed
+    // here, and `verify_csr_pop` fails closed on ML-KEM in any case.
+    //
+    // Reject it with an accurate message naming the route that does work,
+    // rather than letting it surface as a confusing PoP failure. Local ML-KEM
+    // server-side key generation needs an issuance path that certifies an SPKI
+    // directly instead of round-tripping through a self-signed request.
+    if let Ok(spki_alg) = synta_certificate::SubjectPublicKeyInfo::from_der(public_key_der)
+        .map(|spki| spki.algorithm.algorithm)
+        && let Some(name) = synta_certificate::identify_public_key_algorithm(&spki_alg)
+        && matches!(
+            name,
+            synta_certificate::names::ML_KEM_512
+                | synta_certificate::names::ML_KEM_768
+                | synta_certificate::names::ML_KEM_1024
+        )
+    {
+        return Err(KipukaError::BadRequest(format!(
+            "{name} server-side key generation is not available on a locally signed CA \
+             label: a key-encapsulation key cannot self-sign the request this path \
+             builds. Use a Dogtag/KRA-backed label with the parameter set enabled in \
+             [dogtag].sskg_ml_kem_parameter_sets."
+        )));
+    }
+
     let template_csr = synta_certificate::csr::CertificationRequest::from_der(template_csr_der)
         .map_err(|e| KipukaError::BadRequest(format!("CSR template parse failed: {e}")))?;
 

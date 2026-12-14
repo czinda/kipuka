@@ -516,6 +516,20 @@ fn handle_serverkeygen(
         ),
     ]);
 
+    tokio::runtime::Handle::try_current()
+        .map_err(|_| CoapError::Internal("CoAP runtime unavailable".into()))?
+        .block_on(crate::db::enrollment::record_server_generated_key(
+            state,
+            &ca_id,
+            label,
+            "Dtls",
+            identity,
+            csr_der,
+            &key_type,
+            &crate::db::enrollment::KeyArchival::NotArchived,
+        ))
+        .map_err(|e| CoapError::Internal(e.to_string()))?;
+
     tracing::info!(
         ca_id = %ca_id,
         serial = %result.serial_number,

@@ -100,6 +100,7 @@ struct Harness {
     client_cert: ClientCertInfo,
     template_pub: PKey<openssl::pkey::Public>,
     csr_der: Vec<u8>,
+    db: sqlx::Pool<sqlx::Any>,
 }
 
 async fn harness(serverkeygen_enabled: bool) -> Harness {
@@ -162,6 +163,7 @@ async fn harness(serverkeygen_enabled: bool) -> Harness {
         client_cert,
         template_pub,
         csr_der,
+        db: server.state.db.clone(),
     }
 }
 
@@ -229,4 +231,42 @@ async fn skg_is_refused_when_serverkeygen_is_disabled() {
         matches!(err, kipuka_coap::CoapError::Forbidden(_)),
         "a disabled endpoint is a policy refusal (4.03), not a server fault: {err:?}"
     );
+}
+
+/// The `enrollment_requests` and `server_generated_keys` tables existed in all
+/// three backend migrations but nothing ever wrote to them, so a deployment's
+/// record of the keys it had generated was always empty.
+#[tokio::test]
+async fn skg_records_the_generated_key_in_the_inventory() {
+    let h = harness(true).await;
+    dispatch(&h).await.expect("/skg must succeed");
+
+    let (request_type, status, entity): (String, String, Option<String>) = sqlx::query_as(
+        kipuka::db::pg_sql(
+            "SELECT request_type, status, entity_id FROM enrollment_requests ORDER BY id DESC LIMIT 1",
+        ),
+    )
+    .fetch_one(&h.db)
+    .await
+    .expect("serverkeygen must record an enrollment request");
+    assert_eq!(request_type, "serverkeygen");
+    assert_eq!(status, "issued");
+    assert_eq!(entity.as_deref(), Some(h.client_cert.subject_dn.as_str()));
+
+    // `archived` is INTEGER in the SQLite schema, so read it as an integer.
+    let (key_type, key_size, archived, archive_id): (String, i64, i64, Option<String>) =
+        sqlx::query_as(kipuka::db::pg_sql(
+            "SELECT key_type, key_size, archived, archive_id FROM server_generated_keys \
+             ORDER BY id DESC LIMIT 1",
+        ))
+        .fetch_one(&h.db)
+        .await
+        .expect("serverkeygen must record the generated key");
+    assert_eq!(key_type, "RSA");
+    assert_eq!(key_size, 2048);
+    assert_eq!(
+        archived, 0,
+        "the local path escrows nothing, so the row must not claim the key is recoverable"
+    );
+    assert_eq!(archive_id, None);
 }

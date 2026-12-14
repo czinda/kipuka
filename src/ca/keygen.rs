@@ -32,9 +32,6 @@ pub enum KeyGenError {
     #[error("HSM key generation failed: {0}")]
     HsmError(String),
 
-    /// Key archival (encrypted storage) failed.
-    #[error("key archival failed: {0}")]
-    ArchivalError(String),
 }
 
 /// Supported key types for server-side generation.
@@ -181,8 +178,11 @@ pub struct KeyGenResult {
 pub struct KeyGenConfig {
     /// Whether to generate keys in an HSM via PKCS#11.
     pub use_hsm: bool,
-    /// Whether to archive the generated private key (encrypted in database).
-    pub archive_key: bool,
+    // Note: there is deliberately no "archive the key in the database" option.
+    // kipuka does not escrow subscriber private keys; where escrow is required
+    // it is performed by an external Dogtag KRA, and only that authority's
+    // archive identifier is recorded (see `db::enrollment`). A previous
+    // `archive_key` flag here was never read by any code path.
     /// Allowed key types and sizes.
     pub allowed_types: Vec<KeyType>,
 }
@@ -191,7 +191,6 @@ impl Default for KeyGenConfig {
     fn default() -> Self {
         Self {
             use_hsm: false,
-            archive_key: false,
             allowed_types: vec![
                 // Classical
                 KeyType::Rsa(2048),

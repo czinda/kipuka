@@ -527,6 +527,18 @@ pub async fn post_cms_serverkeygen(
         enc_alg,
     )?;
 
+    crate::db::enrollment::record_server_generated_key(
+        &state,
+        ca_id,
+        Some(&label.label),
+        "Cms",
+        identity,
+        csr_template,
+        &key_type,
+        &crate::db::enrollment::KeyArchival::NotArchived,
+    )
+    .await?;
+
     state
         .record_audit_event(
             "cms_serverkeygen_success",
