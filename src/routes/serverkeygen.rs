@@ -364,7 +364,9 @@ pub async fn post_serverkeygen(
         // Build multipart response
         let cert_pkcs7_der =
             crate::routes::cacerts::build_certs_only_pkcs7(std::slice::from_ref(&cert_der))?;
-        let response_body = build_multipart_response(&cert_pkcs7_der, &private_key_der);
+        let (key_part, key_content_type) = prepare_key_part(&state, &auth.0, &private_key_der)?;
+        let response_body =
+            build_multipart_response_with_key_type(&cert_pkcs7_der, &key_part, key_content_type);
 
         let content_type = format!(
             "{}; boundary={}",
@@ -483,8 +485,11 @@ pub async fn post_serverkeygen(
         &issuance_result.certificate_der,
     ))?;
 
-    // Step 7: Build the multipart/mixed response with cert + PKCS#8 private key.
-    let response_body = build_multipart_response(&cert_pkcs7_der, &keygen_result.private_key_der);
+    // Step 7: Build the multipart/mixed response with cert + private key.
+    let (key_part, key_content_type) =
+        prepare_key_part(&state, &auth.0, &keygen_result.private_key_der)?;
+    let response_body =
+        build_multipart_response_with_key_type(&cert_pkcs7_der, &key_part, key_content_type);
 
     let content_type = format!(
         "{}; boundary={}",
@@ -526,6 +531,50 @@ pub async fn post_serverkeygen(
         .await;
 
     Ok(resp)
+}
+
+/// Prepare the private-key part of a `/serverkeygen` response.
+///
+/// Returns the bytes to place in the part and the media type that describes
+/// them: cleartext PKCS#8 by default, or a CMS EnvelopedData addressed to the
+/// requester when `[est].serverkeygen_encrypt_key` is set.
+///
+/// Encryption needs a recipient key. If the policy requires it and the request
+/// carries no client certificate — an OTP- or GSSAPI-authenticated request —
+/// this refuses rather than quietly downgrading to cleartext, because silently
+/// answering a confidentiality policy in the clear is the failure mode worth
+/// avoiding here.
+fn prepare_key_part(
+    state: &AppState,
+    auth: &crate::auth::AuthResult,
+    private_key_pkcs8: &[u8],
+) -> Result<(Zeroizing<Vec<u8>>, &'static str), KipukaError> {
+    if !state.config.est.serverkeygen_encrypt_key {
+        return Ok((
+            Zeroizing::new(private_key_pkcs8.to_vec()),
+            content_types::PKCS8,
+        ));
+    }
+
+    let recipient = auth.client_cert_der.as_deref().ok_or_else(|| {
+        KipukaError::Forbidden(
+            "this server returns server-generated private keys encrypted, which requires a \
+             client certificate to encrypt to; authenticate with mTLS, or use \
+             /cms/serverkeygen"
+                .into(),
+        )
+    })?;
+
+    let enveloped = crate::auth::cms_auth::build_cms_enveloped_data(
+        private_key_pkcs8,
+        recipient,
+        &state.config.est.serverkeygen_encryption_algorithm,
+    )?;
+
+    Ok((
+        Zeroizing::new(enveloped),
+        content_types::PKCS7_SERVER_GENERATED_KEY,
+    ))
 }
 
 /// Build a new CSR from the template subject and generated key pair.
@@ -741,8 +790,21 @@ pub(crate) fn build_multipart_response(
     cert_pkcs7_der: &[u8],
     private_key_pkcs8: &[u8],
 ) -> Zeroizing<String> {
+    build_multipart_response_with_key_type(cert_pkcs7_der, private_key_pkcs8, content_types::PKCS8)
+}
+
+/// As [`build_multipart_response`], naming the media type of the key part.
+///
+/// The key part is cleartext `application/pkcs8`, or
+/// `application/pkcs7-mime; smime-type=server-generated-key` when the key has
+/// been wrapped in CMS EnvelopedData for the requester.
+pub(crate) fn build_multipart_response_with_key_type(
+    cert_pkcs7_der: &[u8],
+    private_key: &[u8],
+    key_content_type: &str,
+) -> Zeroizing<String> {
     let cert_b64 = encode_est_base64(cert_pkcs7_der);
-    let key_b64 = Zeroizing::new(encode_est_base64(private_key_pkcs8));
+    let key_b64 = Zeroizing::new(encode_est_base64(private_key));
 
     Zeroizing::new(format!(
         "\r\n--{boundary}\r\n\
@@ -758,7 +820,7 @@ pub(crate) fn build_multipart_response(
          --{boundary}--\r\n",
         boundary = MULTIPART_BOUNDARY,
         cert_type = content_types::PKCS7_CERTS,
-        key_type = content_types::PKCS8,
+        key_type = key_content_type,
         key_b64 = *key_b64,
     ))
 }

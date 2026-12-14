@@ -12,7 +12,7 @@ capabilities implemented and tested:
 - `/simpleenroll` — Initial enrollment with OTP, mTLS, or GSSAPI authentication
 - `/simplereenroll` — Re-enrollment with mTLS client certificate
 - `/fullcmc` — Full CMC enrollment/management (RFC 5272) via synta-cmc
-- `/serverkeygen` — Server-side key generation with encrypted private key return
+- `/serverkeygen` — Server-side key generation; private key returned as cleartext PKCS#8 inside TLS, or CMS EnvelopedData addressed to the requester when `[est].serverkeygen_encrypt_key` is set
 - `/csrattrs` — CSR attributes template for clients
 
 ### Extended Protocols
@@ -53,7 +53,7 @@ capabilities implemented and tested:
   - `/cacerts`: `application/pkcs7-mime; smime-type=certs-only`
   - `/simpleenroll`, `/simplereenroll`: `application/pkcs7-mime; smime-type=certs-only`
   - `/fullcmc`: `application/pkcs7-mime; smime-type=CMC-response`
-  - `/serverkeygen`: `multipart/mixed` (cert + encrypted key)
+  - `/serverkeygen`: `multipart/mixed` (cert + key; the key part is `application/pkcs8`, or `application/pkcs7-mime; smime-type=server-generated-key` when key encryption is enabled)
   - `/csrattrs`: `application/csrattrs`
   - CMP endpoint (`/.well-known/cmp`): `application/pkixcmp`
   - CMS-EST endpoints (`/.well-known/est/cms/*`): `application/pkcs7-mime`
@@ -183,6 +183,12 @@ These invariants MUST hold at all times. Violations are bugs.
 1. OTP tokens are NEVER stored in plaintext. Only the hash is persisted.
 2. CA private keys loaded from files are zeroized from memory after loading into the TLS/signing context.
 3. All authentication failures MUST produce an audit event before returning the HTTP response.
-4. `/serverkeygen` private keys MUST be encrypted before storage or transmission.
+4. `/serverkeygen` private keys MUST NOT be stored. kipuka retains no copy: where
+   escrow is required it is performed by an external Dogtag KRA and only that
+   authority's archive identifier is recorded. In transmission the key is
+   protected by TLS, and additionally by CMS EnvelopedData addressed to the
+   requester when `[est].serverkeygen_encrypt_key` is set (required on
+   `/cms/serverkeygen`). Plaintext key material held in memory is wrapped in
+   `Zeroizing` so it is scrubbed once the response is built.
 5. Timing-safe comparison MUST be used for all secret comparisons (OTP, bearer tokens).
 6. Certificate serial numbers MUST be generated from a CSPRNG with at least 64 bits of entropy (CA/B Forum BR S7.1).
