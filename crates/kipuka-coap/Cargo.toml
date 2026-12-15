@@ -15,6 +15,8 @@ bytes.workspace = true
 synta-certificate.workspace = true
 openssl = "0.10"
 openssl-sys = "0.9"
-# Must match the foreign-types major that the `openssl` crate uses (0.3),
-# so `SslRef` implements the `ForeignTypeRef` trait we import for `as_ptr()`.
+# Must match the foreign-types major that the `openssl` crate uses (0.3), so
+# `SslRef` implements the `ForeignTypeRef` trait we import for `as_ptr()`.
+# Bumping this to 0.5 pulls in a second `foreign-types-shared` and breaks the
+# build (E0599 on `as_ptr`); dependabot is told to leave it alone.
 foreign-types = "0.3"
