@@ -25,12 +25,14 @@ FROM quay.io/fedora/fedora:41
 
 # dogtag-pki pulls the CA; the KRA subsystem is a separate package.
 # 389-ds-base provides dscreate for the LDAP backend.  openssl is needed
-# to split the admin PKCS#12 into the PEM pair kipuka reads.
+# to split the admin PKCS#12 into the PEM pair kipuka reads, and curl to
+# poll the CA's status while the entrypoint waits for it to come up.
 RUN dnf install -y --setopt=install_weak_deps=False \
         389-ds-base \
         dogtag-pki \
         dogtag-pki-kra \
         openssl \
+        curl \
         procps-ng \
         hostname \
     && dnf clean all \

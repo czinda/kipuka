@@ -4,13 +4,44 @@
 # Steps, in order:
 #   1. Create and start a 389 Directory Server instance.
 #   2. pkispawn the CA subsystem.
-#   3. pkispawn the KRA subsystem, joining the CA's security domain.
+#   3. Start the instance, then pkispawn the KRA subsystem into it.
 #   4. Export the CA signing certificate and split the admin PKCS#12 into
 #      the PEM certificate/key pair kipuka's [dogtag] section reads.
 #   5. Run the instance in the foreground.
 #
 # Idempotent: an already-provisioned instance is started, not rebuilt, so
 # restarting the container keeps the CA's keys and issued certificates.
+#
+# ── Running pkispawn without systemd ───────────────────────────────────
+# pkispawn drives the instance through systemd, which a container has not
+# ("System has not been booted with systemd as init system").  Three of
+# its deployment steps have to be steered around, each by a supported
+# configuration flag or by doing systemd's job ourselves:
+#
+#   a. pki_systemd_service_create = False
+#      Skips the unit file, the drop-in overrides and the
+#      `systemctl daemon-reload` in instance_layout.py, plus the final
+#      `instance.start()` in the configuration scriptlet.  Both are
+#      wrapped in `if config.str2bool(mdict['pki_systemd_service_create'])`,
+#      so turning it off removes every systemctl call on those paths.
+#
+#   b. pki_{cert,request,key}_id_generator = random
+#      The configuration scriptlet starts the server mid-install when a
+#      subsystem uses the *legacy* ID generator, to hand out serial number
+#      ranges over HTTP.  That `instance.start()` is NOT behind the flag in
+#      (a), so legacy generators would reach systemctl anyway.  Random IDs
+#      need no range allocation and no running server.  (Upstream now
+#      defaults to random; the packaged default.cfg may not, so these are
+#      set explicitly.)
+#
+#   c. Start the instance ourselves before the KRA.
+#      The KRA is the second subsystem in the instance, so it takes the
+#      configuration scriptlet's `else` branch, which calls
+#      `subsystem.enable(wait=True)` and `wait_for_startup()` — it deploys
+#      the webapp into a *live* Tomcat and polls until it answers.  It also
+#      joins the CA's security domain over HTTPS.  Both need the CA
+#      serving, so `pki-server run` is started in the background for the
+#      KRA install and replaced by the foreground instance in step 5.
 #
 # Everything here uses development passwords supplied through the
 # environment.  This provisions a throwaway test CA, nothing more.
@@ -33,6 +64,42 @@ DS_PORT=389
 
 log() { printf '\n[dogtag] %s\n' "$*"; }
 fail() { printf '\n[dogtag] ERROR: %s\n' "$*" >&2; exit 1; }
+
+SERVER_PID=""
+
+# Start the instance in the background and wait for the CA to answer.
+# Used only to host the KRA install (see (c) in the header); step 5
+# replaces it with a foreground instance.
+start_server_bg() {
+    log "Starting ${PKI_INSTANCE} in the background for the KRA install"
+    pki-server run -i "${PKI_INSTANCE}" &
+    SERVER_PID=$!
+
+    local status_url="https://localhost:${HTTPS_PORT}/ca/admin/ca/getStatus"
+    for _ in $(seq 1 "${PKI_STARTUP_TIMEOUT:-180}"); do
+        if ! kill -0 "${SERVER_PID}" 2>/dev/null; then
+            SERVER_PID=""
+            fail "the PKI server exited while starting"
+        fi
+        # getStatus answers XML (<Status>running</Status>) by default and
+        # JSON when asked; match either.
+        if curl -sk --max-time 5 "${status_url}" 2>/dev/null \
+            | grep -qi 'running'; then
+            log "CA is answering on ${HTTPS_PORT}"
+            return 0
+        fi
+        sleep 1
+    done
+    fail "the CA did not come up on port ${HTTPS_PORT}"
+}
+
+stop_server_bg() {
+    [ -n "${SERVER_PID}" ] || return 0
+    log "Stopping the background instance"
+    kill "${SERVER_PID}" 2>/dev/null || true
+    wait "${SERVER_PID}" 2>/dev/null || true
+    SERVER_PID=""
+}
 
 mkdir -p "${SHARED_DIR}"
 
@@ -95,6 +162,14 @@ pki_instance_name = ${PKI_INSTANCE}
 pki_https_port = ${HTTPS_PORT}
 pki_http_port = ${HTTP_PORT}
 
+# No systemd in a container: skips the unit file and daemon-reload.
+pki_systemd_service_create = False
+
+# Random IDs need no serial-range allocation, so the installer never
+# starts the server to hand ranges out over HTTP.  See (b) in the header.
+pki_cert_id_generator = random
+pki_request_id_generator = random
+
 pki_admin_password = ${ADMIN_PW}
 pki_client_database_password = ${CLIENT_PW}
 pki_client_pkcs12_password = ${CLIENT_PW}
@@ -127,11 +202,6 @@ pki_audit_signing_subject_dn = CN=Kipuka Test CA Audit Signing,O=Kipuka Test,C=U
 
 pki_subsystem_subject_dn = CN=Kipuka Test CA Subsystem,O=Kipuka Test,C=US
 pki_sslserver_subject_dn = CN=dogtag-ca,O=Kipuka Test,C=US
-
-pki_serial_number_range_start = 1
-pki_serial_number_range_end = 10000000
-pki_request_number_range_start = 1
-pki_request_number_range_end = 10000000
 EOF
     pkispawn -s CA -f /tmp/ca.cfg -v || fail "pkispawn CA failed"
     rm -f /tmp/ca.cfg
@@ -144,12 +214,21 @@ fi
 # The KRA is what makes /serverkeygen archival real: it generates the
 # subscriber key and escrows it, so kipuka never holds one.
 if [ "${INSTALL_KRA}" = "true" ] && [ ! -d "/var/lib/pki/${PKI_INSTANCE}/kra" ]; then
+    # The KRA joins the CA's security domain over HTTPS and is deployed
+    # into a live Tomcat, so the CA has to be serving first.  See (c).
+    start_server_bg
+
     log "Installing KRA subsystem (pkispawn)"
     cat > /tmp/kra.cfg <<EOF
 [DEFAULT]
 pki_instance_name = ${PKI_INSTANCE}
 pki_https_port = ${HTTPS_PORT}
 pki_http_port = ${HTTP_PORT}
+
+pki_systemd_service_create = False
+
+pki_key_id_generator = random
+pki_request_id_generator = random
 
 pki_admin_password = ${ADMIN_PW}
 pki_client_database_password = ${CLIENT_PW}
@@ -183,9 +262,13 @@ pki_audit_signing_subject_dn = CN=Kipuka Test KRA Audit Signing,O=Kipuka Test,C=
 
 pki_subsystem_subject_dn = CN=Kipuka Test KRA Subsystem,O=Kipuka Test,C=US
 EOF
-    pkispawn -s KRA -f /tmp/kra.cfg -v || fail "pkispawn KRA failed"
+    if ! pkispawn -s KRA -f /tmp/kra.cfg -v; then
+        stop_server_bg
+        fail "pkispawn KRA failed"
+    fi
     rm -f /tmp/kra.cfg
     log "KRA installed"
+    stop_server_bg
 elif [ "${INSTALL_KRA}" = "true" ]; then
     log "KRA subsystem already installed"
 fi
@@ -235,5 +318,9 @@ touch "${SHARED_DIR}/.ready"
 # ── 5. Serve ───────────────────────────────────────────────────────────
 # pki-server run keeps tomcat in the foreground; the usual
 # pki-tomcatd@.service wrapper needs systemd, which a container has not.
+# Any instance started for the KRA install was stopped above, so this
+# exec leaves exactly one Tomcat, as the container's main process, which
+# is what makes `podman stop` shut the CA down cleanly.
+stop_server_bg
 log "Starting ${PKI_INSTANCE} in the foreground (port ${HTTPS_PORT})"
 exec pki-server run -i "${PKI_INSTANCE}"
