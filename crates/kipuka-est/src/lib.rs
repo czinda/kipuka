@@ -18,7 +18,7 @@
 //! All enrollment operations support:
 //! - ML-DSA-44, ML-DSA-65, ML-DSA-87 (FIPS 204 digital signatures)
 //! - ML-KEM-512, ML-KEM-768, ML-KEM-1024 (FIPS 203 key encapsulation)
-//! - Composite algorithms (ML-DSA + traditional) per OID arc 2.16.840.1.114027.80.5.2
+//! - Composite algorithms (ML-DSA + traditional) per OID arc 1.3.6.1.5.5.7.6 (`id-alg`)
 
 pub mod cacerts;
 pub mod content_type;

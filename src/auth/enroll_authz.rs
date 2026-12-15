@@ -87,6 +87,77 @@ pub fn authorize_csr(
     check_names(cn.as_deref(), &sans, identity, policy)
 }
 
+/// Authorize a CRMF `CertTemplate` against the authenticated identity and
+/// label policy.
+///
+/// The CRMF counterpart of [`authorize_csr`], sharing the same
+/// [`check_names`] decision core so a requester is bound to the names it may
+/// hold identically whichever request format carried them.
+///
+/// This exists because CMP enrollment (`src/routes/cmp.rs`) reached
+/// [`crate::ca::issue::issue_crmf_certificate`] without calling any
+/// authorization routine, while every EST route called [`authorize_csr`].
+/// That mattered specifically because issuance copies the requested
+/// `subjectAltName` into the certificate on the stated precondition that the
+/// route already authorized it, so a CMP client could request any CN and any
+/// dNSName SAN.
+///
+/// Note for MAC-protected CMP: `identity` is then the shared-secret reference
+/// number rather than a DN, so `require_cn_match` and `require_san_match`
+/// cannot be satisfied by such a requester. That is the intended outcome — a
+/// bearer of a shared secret should not pick arbitrary names — but it means a
+/// label enabling identity binding rejects MAC-protected enrollment outright.
+///
+/// Returns `Ok(())` when authorized, or `Err(reason)` suitable for a `403
+/// Forbidden` response and an audit detail.
+pub fn authorize_cert_template(
+    template: &synta_certificate::crmf_types::CertTemplate<'_>,
+    identity: &str,
+    policy: &EnrollAuthzPolicy,
+) -> Result<(), String> {
+    if policy.is_noop() {
+        return Ok(());
+    }
+
+    let cn = cert_template_subject_cn(template);
+    let sans = cert_template_sans(template);
+    check_names(cn.as_deref(), &sans, identity, policy)
+}
+
+/// Subject Common Name from a CRMF `CertTemplate`, if present.
+///
+/// Mirrors [`csr_subject_cn`], including taking the *last* CN when the Name
+/// carries more than one, so the two request formats agree.
+fn cert_template_subject_cn(
+    template: &synta_certificate::crmf_types::CertTemplate<'_>,
+) -> Option<String> {
+    let subject_der = template.subject.as_ref()?.to_der().ok()?;
+    synta_certificate::parse_name_attrs(&subject_der)
+        .into_iter()
+        .rev()
+        .find(|(oid, _)| oid == "2.5.4.3")
+        .map(|(_, value)| value)
+}
+
+/// Subject Alternative Names requested by a CRMF `CertTemplate`.
+///
+/// Reads the same `extensions` field that
+/// [`crate::ca::issue::issue_crmf_certificate`] copies into the certificate, so
+/// the names checked here are exactly the names that would be issued.
+fn cert_template_sans(
+    template: &synta_certificate::crmf_types::CertTemplate<'_>,
+) -> Vec<(u32, Vec<u8>)> {
+    let Some(extensions) = template.extensions.as_ref() else {
+        return Vec::new();
+    };
+    for ext in extensions {
+        if ext.extn_id.components() == synta_certificate::oids::SUBJECT_ALT_NAME {
+            return synta_certificate::parse_general_names(ext.extn_value.as_bytes());
+        }
+    }
+    Vec::new()
+}
+
 /// Pure authorization decision over already-extracted CSR identifiers.
 ///
 /// Separated from [`authorize_csr`] so the policy logic can be unit-tested with
@@ -424,5 +495,205 @@ mod tests {
             ..empty_policy()
         };
         assert!(check_names(Some("cn"), &[email("anyone@anywhere.test")], "id", &policy).is_ok());
+    }
+}
+
+/// Tests for the CRMF `CertTemplate` path.
+///
+/// The policy decision itself is covered by the `tests` module above, which
+/// drives [`check_names`] directly. What matters here is the *extraction*: if
+/// [`cert_template_subject_cn`] or [`cert_template_sans`] fail to find a name
+/// the template actually requests, the gate silently authorizes everything —
+/// which is exactly the shape of the defect this module was added to fix.
+#[cfg(test)]
+mod cert_template_tests {
+    use super::*;
+    use synta::{ObjectIdentifier, types::OctetStringRef};
+    use synta_certificate::crmf_types::CertTemplate;
+    use synta_certificate::{NameBuilder, SubjectAlternativeNameBuilder, oids};
+
+    fn name_der(cn: &str) -> Vec<u8> {
+        NameBuilder::new()
+            .common_name(cn)
+            .build()
+            .expect("Name must build")
+    }
+
+    fn decode_name(der: &[u8]) -> synta_certificate::Name<'_> {
+        synta::Decoder::new(der, synta::Encoding::Der)
+            .decode()
+            .expect("Name must decode")
+    }
+
+    fn san_der(dns: &[&str]) -> Vec<u8> {
+        let mut b = SubjectAlternativeNameBuilder::new();
+        for d in dns {
+            b = b.dns_name(d);
+        }
+        b.build().expect("SAN must build")
+    }
+
+    fn san_extensions(value: &[u8]) -> Vec<synta_certificate::Extension<'_>> {
+        vec![synta_certificate::Extension {
+            extn_id: ObjectIdentifier::new(oids::SUBJECT_ALT_NAME).expect("SAN OID"),
+            critical: None,
+            extn_value: OctetStringRef::new(value),
+        }]
+    }
+
+    fn bound_policy() -> EnrollAuthzPolicy<'static> {
+        EnrollAuthzPolicy {
+            require_cn_match: true,
+            require_san_match: false,
+            permitted_dns_names: &[],
+            permitted_ip_addresses: &[],
+            permitted_emails: &[],
+        }
+    }
+
+    /// The CN is found where the template carries one.
+    ///
+    /// If this regressed to `None`, `require_cn_match` would compare against a
+    /// missing name and the gate's behaviour would change silently.
+    #[test]
+    fn subject_cn_is_extracted() {
+        let der = name_der("device-a.example.com");
+        let template = CertTemplate {
+            subject: Some(decode_name(&der)),
+            ..Default::default()
+        };
+        assert_eq!(
+            cert_template_subject_cn(&template).as_deref(),
+            Some("device-a.example.com")
+        );
+    }
+
+    /// A template with no subject yields no CN rather than an empty string.
+    #[test]
+    fn absent_subject_yields_no_cn() {
+        let template = CertTemplate::default();
+        assert_eq!(cert_template_subject_cn(&template), None);
+    }
+
+    /// Requested dNSName SANs are extracted from the `extensions` field.
+    ///
+    /// The fixture is validated first: a SAN builder that produced nothing
+    /// would make every assertion below pass vacuously.
+    #[test]
+    fn requested_sans_are_extracted() {
+        let value = san_der(&["a.example.com", "b.example.com"]);
+        assert_eq!(
+            synta_certificate::parse_general_names(&value).len(),
+            2,
+            "fixture must encode two GeneralNames before the extractor is judged"
+        );
+
+        let template = CertTemplate {
+            extensions: Some(san_extensions(&value)),
+            ..Default::default()
+        };
+        let sans = cert_template_sans(&template);
+        assert_eq!(sans.len(), 2, "both requested SANs must be seen");
+        let names: Vec<String> = sans
+            .iter()
+            .map(|(_, v)| String::from_utf8_lossy(v).into_owned())
+            .collect();
+        assert!(names.iter().any(|n| n == "a.example.com"), "got {names:?}");
+        assert!(names.iter().any(|n| n == "b.example.com"), "got {names:?}");
+    }
+
+    /// A template with no extensions yields no SANs.
+    #[test]
+    fn absent_extensions_yield_no_sans() {
+        assert!(cert_template_sans(&CertTemplate::default()).is_empty());
+    }
+
+    /// End to end: a mismatched CN is refused.
+    ///
+    /// This is the case CMP previously allowed — it reached issuance with no
+    /// authorization call, and issuance copies the requested SAN into the
+    /// certificate on the precondition that the route checked it.
+    #[test]
+    fn mismatched_cn_is_refused() {
+        let der = name_der("device-b.example.com");
+        let template = CertTemplate {
+            subject: Some(decode_name(&der)),
+            ..Default::default()
+        };
+        let err = authorize_cert_template(&template, "device-a.example.com", &bound_policy())
+            .expect_err("a CN naming another device must be refused");
+        assert!(err.contains("device-b.example.com"), "got: {err}");
+    }
+
+    /// The matching CN is accepted.
+    #[test]
+    fn matching_cn_is_accepted() {
+        let der = name_der("device-a.example.com");
+        let template = CertTemplate {
+            subject: Some(decode_name(&der)),
+            ..Default::default()
+        };
+        authorize_cert_template(&template, "device-a.example.com", &bound_policy())
+            .expect("the requester's own name must be accepted");
+    }
+
+    /// A SAN outside the allowlist is refused.
+    #[test]
+    fn san_outside_the_allowlist_is_refused() {
+        let permitted = vec!["*.example.com".to_string()];
+        let policy = EnrollAuthzPolicy {
+            require_cn_match: false,
+            require_san_match: false,
+            permitted_dns_names: &permitted,
+            permitted_ip_addresses: &[],
+            permitted_emails: &[],
+        };
+
+        let value = san_der(&["evil.attacker.test"]);
+        let template = CertTemplate {
+            extensions: Some(san_extensions(&value)),
+            ..Default::default()
+        };
+        let err = authorize_cert_template(&template, "device-a.example.com", &policy)
+            .expect_err("a SAN outside the allowlist must be refused");
+        assert!(err.contains("evil.attacker.test"), "got: {err}");
+    }
+
+    /// With no policy configured the template path stays a no-op.
+    ///
+    /// Existing CMP deployments keep their behaviour until an operator opts in,
+    /// matching `authorize_csr`.
+    #[test]
+    fn unconfigured_policy_is_a_noop() {
+        let der = name_der("anything.example.com");
+        let value = san_der(&["anything-else.test"]);
+        let template = CertTemplate {
+            subject: Some(decode_name(&der)),
+            extensions: Some(san_extensions(&value)),
+            ..Default::default()
+        };
+        let policy = EnrollAuthzPolicy {
+            require_cn_match: false,
+            require_san_match: false,
+            permitted_dns_names: &[],
+            permitted_ip_addresses: &[],
+            permitted_emails: &[],
+        };
+        authorize_cert_template(&template, "", &policy)
+            .expect("an unconfigured policy must not change existing behaviour");
+    }
+
+    /// Identity binding with no authenticated identity fails closed.
+    ///
+    /// Relevant to MAC-protected CMP, where `sender` may be empty.
+    #[test]
+    fn identity_binding_without_an_identity_fails_closed() {
+        let der = name_der("");
+        let template = CertTemplate {
+            subject: Some(decode_name(&der)),
+            ..Default::default()
+        };
+        authorize_cert_template(&template, "", &bound_policy())
+            .expect_err("an empty CN must not satisfy identity binding against an empty identity");
     }
 }

@@ -61,6 +61,19 @@ jobs:
         with:
           cache-on-failure: true
       - run: cargo test --workspace --locked --all-features
+      # Advisory: surfaces the tests excluded from the run above so that a
+      # skipped test is visible rather than silently green. Some need
+      # hardware or OpenSSL 3.5+ and some are unwritten stubs that panic,
+      # so this step reports and does not gate. tests/operations_regression.rs
+      # gates on every ignore stating a checkable reason.
+      - name: Report ignored tests (advisory)
+        continue-on-error: true
+        # --no-fail-fast because the declared CoAP stubs panic, and without it
+        # cargo stops at that target and never reports the rest. --nocapture so
+        # the runtime "SKIP: ..." lines are visible: several of these tests
+        # return early when OpenSSL 3.5+ or a token is absent, and report as
+        # passing, which is exactly what this step exists to surface.
+        run: cargo test --workspace --locked --all-features --no-fail-fast -- --ignored --nocapture
 
   # ── Documentation ──────────────────────────────────────────────────────────
   doc:

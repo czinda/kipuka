@@ -126,8 +126,9 @@ admin_ca_file  = "/etc/kipuka/ca/ca.pem"
 [audit]
 enabled    = true
 # Audit records go to the database and to the process log.  A file
-# [audit].log_path is rejected by config validation (the file sink and
-# its rotation settings are unsupported); use the external logging sink.
+# [audit].log_path and the rotation keys no longer exist; setting any of
+# them is a startup error.  kipuka has no file audit sink, so forward and
+# rotate the process log with the system logging sink instead.
 log_to_db  = true
 
 # ── Optional Features (disabled for local dev) ──────────────────────────

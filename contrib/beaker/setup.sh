@@ -484,8 +484,6 @@ allowed_operators = ["CN=kipuka-agent,O=Kipuka Test,C=US"]
 
 [audit]
 enabled = true
-log_path = "${KIPUKA_LOG}/audit.log"
-rotation_policy = "daily"
 overflow_policy = "halt"
 
 [est]

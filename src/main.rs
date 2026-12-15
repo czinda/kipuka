@@ -648,7 +648,7 @@ async fn shutdown_signal(timeout_secs: u64) {
     tracing::info!(timeout_secs, "waiting for in-flight requests to complete");
 }
 
-/// Spawn background tasks for CRL refresh, audit rotation, and OTP cleanup.
+/// Spawn background tasks for CRL refresh and OTP cleanup.
 fn spawn_background_tasks(state: AppState) {
     // ── CRL refresh ──────────────────────────────────────────────────────
     {
@@ -664,105 +664,6 @@ fn spawn_background_tasks(state: AppState) {
                 for (_ca_id, ca) in state.cas.iter() {
                     if let Err(e) = regenerate_crl(&state, ca).await {
                         tracing::error!(ca_id = %ca.id, error = %e, "CRL regeneration failed");
-                    }
-                }
-            }
-        });
-    }
-
-    // ── Audit log rotation ───────────────────────────────────────────────
-    {
-        let state = state.clone();
-        tokio::spawn(async move {
-            use kipuka::config::audit::RotationPolicy;
-            use std::path::Path;
-
-            let audit = &state.config.audit;
-
-            if !audit.enabled || audit.rotation_policy == RotationPolicy::Never {
-                tracing::debug!("audit rotation disabled, background task exiting");
-                return;
-            }
-
-            let check_interval = if let Some(override_secs) = audit.rotation_check_interval_secs {
-                std::time::Duration::from_secs(override_secs)
-            } else {
-                match audit.rotation_policy {
-                    RotationPolicy::Size => std::time::Duration::from_secs(3600),
-                    RotationPolicy::Weekly => std::time::Duration::from_secs(86400),
-                    _ => std::time::Duration::from_secs(86400),
-                }
-            };
-            let mut interval = tokio::time::interval(check_interval);
-
-            let log_path = audit.log_path.clone();
-            let max_file_size = audit.max_file_size;
-            let retention_count = audit.retention_count;
-            let rotation_policy = audit.rotation_policy.clone();
-            let mut last_weekly_rotation: Option<std::time::Instant> = None;
-
-            loop {
-                interval.tick().await;
-                tracing::debug!("audit rotation tick");
-
-                let needs_rotation = match rotation_policy {
-                    RotationPolicy::Size => match tokio::fs::metadata(&log_path).await {
-                        Ok(meta) => meta.len() >= max_file_size,
-                        Err(_) => false,
-                    },
-                    RotationPolicy::Daily => tokio::fs::metadata(&log_path).await.is_ok(),
-                    RotationPolicy::Weekly => {
-                        let should = match last_weekly_rotation {
-                            None => true,
-                            Some(last) => {
-                                last.elapsed() >= std::time::Duration::from_secs(7 * 86400)
-                            }
-                        };
-                        should && tokio::fs::metadata(&log_path).await.is_ok()
-                    }
-                    RotationPolicy::Never => false,
-                };
-
-                if !needs_rotation {
-                    continue;
-                }
-
-                let timestamp = chrono::Utc::now().format("%Y%m%d_%H%M%S");
-                let rotated_path = format!("{log_path}.{timestamp}");
-
-                match tokio::fs::rename(&log_path, &rotated_path).await {
-                    Ok(()) => {
-                        tracing::info!(from = %log_path, to = %rotated_path, "audit log rotated");
-                        if rotation_policy == RotationPolicy::Weekly {
-                            last_weekly_rotation = Some(std::time::Instant::now());
-                        }
-                    }
-                    Err(e) => {
-                        tracing::error!(error = %e, path = %log_path, "failed to rotate audit log");
-                        continue;
-                    }
-                }
-
-                let path = Path::new(&log_path);
-                if let (Some(parent), Some(base)) =
-                    (path.parent(), path.file_name().and_then(|n| n.to_str()))
-                {
-                    let base = base.to_string();
-                    if let Ok(mut entries) = tokio::fs::read_dir(parent).await {
-                        let mut rotated = Vec::new();
-                        while let Ok(Some(entry)) = entries.next_entry().await {
-                            let name = entry.file_name().to_string_lossy().to_string();
-                            if name.starts_with(&base) && name != base {
-                                rotated.push(entry.path());
-                            }
-                        }
-                        rotated.sort();
-                        while rotated.len() > retention_count as usize {
-                            if let Some(old) = rotated.first() {
-                                let _ = tokio::fs::remove_file(old).await;
-                                rotated.remove(0);
-                            }
-                        }
                     }
                 }
             }

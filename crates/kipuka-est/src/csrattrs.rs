@@ -28,31 +28,51 @@ pub mod ml_kem_oids {
     pub const ML_KEM_1024: &str = "2.16.840.1.101.3.4.4.3";
 }
 
-/// Composite ML-DSA algorithm OIDs (2.16.840.1.114027.80.5.2.X).
+/// Composite ML-DSA algorithm OIDs (1.3.6.1.5.5.7.6.X).
 ///
-/// Sub-arcs 37-54 define various composite ML-DSA + traditional combinations.
+/// Sub-arcs 37-54 of the `id-alg` arc define the composite ML-DSA + traditional
+/// combinations registered by draft-ietf-lamps-pq-composite-sigs.
+///
+/// These values previously used the Entrust arc `2.16.840.1.114027.80.5.2` and a
+/// sub-arc mapping that did not match the registry, so the OIDs advertised to
+/// clients in a `/csrattrs` response named algorithms that do not exist. The
+/// authoritative in-tree mapping is `kipuka::ca::keygen::composite_sub_arc`,
+/// which is pinned pair-by-pair by its own `sub_arc_matches_registry_for_every_pair`
+/// test; the constants below agree with it.
+///
+/// Not every registry entry is one kipuka can generate. The combinations the
+/// server's own key generation supports are marked *generatable* below; the rest
+/// are included so a parsed client OID can be recognised, not advertised.
 pub mod composite_ml_dsa_oids {
-    /// Base arc for composite ML-DSA algorithms
-    pub const BASE: &str = "2.16.840.1.114027.80.5.2";
+    /// Base arc for composite ML-DSA algorithms (`id-alg`)
+    pub const BASE: &str = "1.3.6.1.5.5.7.6";
 
-    /// ML-DSA-44 + RSA-2048 (sub-arc 37)
-    pub const ML_DSA_44_RSA_2048: &str = "2.16.840.1.114027.80.5.2.37";
-    /// ML-DSA-65 + RSA-3072 (sub-arc 38)
-    pub const ML_DSA_65_RSA_3072: &str = "2.16.840.1.114027.80.5.2.38";
-    /// ML-DSA-87 + RSA-4096 (sub-arc 39)
-    pub const ML_DSA_87_RSA_4096: &str = "2.16.840.1.114027.80.5.2.39";
+    /// MLDSA44-RSA2048-PSS-SHA256 (sub-arc 37)
+    pub const ML_DSA_44_RSA_2048: &str = "1.3.6.1.5.5.7.6.37";
+    /// MLDSA65-RSA3072-PSS-SHA512 (sub-arc 41)
+    pub const ML_DSA_65_RSA_3072: &str = "1.3.6.1.5.5.7.6.41";
+    /// MLDSA87-RSA4096-PSS-SHA512 (sub-arc 53)
+    pub const ML_DSA_87_RSA_4096: &str = "1.3.6.1.5.5.7.6.53";
 
-    /// ML-DSA-44 + ECDSA-P256 (sub-arc 40)
-    pub const ML_DSA_44_ECDSA_P256: &str = "2.16.840.1.114027.80.5.2.40";
-    /// ML-DSA-65 + ECDSA-P384 (sub-arc 41)
-    pub const ML_DSA_65_ECDSA_P384: &str = "2.16.840.1.114027.80.5.2.41";
-    /// ML-DSA-87 + ECDSA-P521 (sub-arc 42)
-    pub const ML_DSA_87_ECDSA_P521: &str = "2.16.840.1.114027.80.5.2.42";
+    /// MLDSA44-ECDSA-P256-SHA256 (sub-arc 40) — *generatable*
+    pub const ML_DSA_44_ECDSA_P256: &str = "1.3.6.1.5.5.7.6.40";
+    /// MLDSA65-ECDSA-P384-SHA512 (sub-arc 46) — *generatable*
+    pub const ML_DSA_65_ECDSA_P384: &str = "1.3.6.1.5.5.7.6.46";
+    /// MLDSA87-ECDSA-P384-SHA512 (sub-arc 49) — *generatable*
+    pub const ML_DSA_87_ECDSA_P384: &str = "1.3.6.1.5.5.7.6.49";
+    /// MLDSA87-ECDSA-P521-SHA512 (sub-arc 54)
+    ///
+    /// Registered, but kipuka cannot generate it: `ClassicalSigningAlg` has no
+    /// P-521 variant.
+    pub const ML_DSA_87_ECDSA_P521: &str = "1.3.6.1.5.5.7.6.54";
 
-    /// ML-DSA-44 + Ed25519 (sub-arc 43)
-    pub const ML_DSA_44_ED25519: &str = "2.16.840.1.114027.80.5.2.43";
-    /// ML-DSA-65 + Ed448 (sub-arc 44)
-    pub const ML_DSA_65_ED448: &str = "2.16.840.1.114027.80.5.2.44";
+    /// MLDSA44-Ed25519-SHA512 (sub-arc 39)
+    pub const ML_DSA_44_ED25519: &str = "1.3.6.1.5.5.7.6.39";
+    /// MLDSA87-Ed448-SHAKE256 (sub-arc 51)
+    ///
+    /// Replaces a former `ML_DSA_65_ED448` constant: ML-DSA-65 paired with Ed448
+    /// is not a registered composite, and Ed448 appears only at ML-DSA-87.
+    pub const ML_DSA_87_ED448: &str = "1.3.6.1.5.5.7.6.51";
 }
 
 /// Standard X.509 attribute OIDs commonly used in CSRs.
@@ -547,19 +567,91 @@ mod tests {
         assert_eq!(response.attributes().len(), 2);
     }
 
+    /// Pins every composite constant to its registry sub-arc.
+    ///
+    /// This test previously asserted the Entrust arc `2.16.840.1.114027.80.5.2`
+    /// and a sub-arc mapping that did not match the registry, so it locked in
+    /// the defect rather than catching it. Each value below is cross-checked
+    /// against `kipuka::ca::keygen::composite_sub_arc`, which carries its own
+    /// pair-by-pair registry test.
     #[test]
-    fn test_composite_oids() {
-        assert_eq!(
+    fn composite_oids_match_the_registry() {
+        const EXPECTED: &[(&str, &str, &str)] = &[
+            (
+                composite_ml_dsa_oids::ML_DSA_44_RSA_2048,
+                "1.3.6.1.5.5.7.6.37",
+                "MLDSA44-RSA2048-PSS-SHA256",
+            ),
+            (
+                composite_ml_dsa_oids::ML_DSA_44_ED25519,
+                "1.3.6.1.5.5.7.6.39",
+                "MLDSA44-Ed25519-SHA512",
+            ),
+            (
+                composite_ml_dsa_oids::ML_DSA_44_ECDSA_P256,
+                "1.3.6.1.5.5.7.6.40",
+                "MLDSA44-ECDSA-P256-SHA256",
+            ),
+            (
+                composite_ml_dsa_oids::ML_DSA_65_RSA_3072,
+                "1.3.6.1.5.5.7.6.41",
+                "MLDSA65-RSA3072-PSS-SHA512",
+            ),
+            (
+                composite_ml_dsa_oids::ML_DSA_65_ECDSA_P384,
+                "1.3.6.1.5.5.7.6.46",
+                "MLDSA65-ECDSA-P384-SHA512",
+            ),
+            (
+                composite_ml_dsa_oids::ML_DSA_87_ECDSA_P384,
+                "1.3.6.1.5.5.7.6.49",
+                "MLDSA87-ECDSA-P384-SHA512",
+            ),
+            (
+                composite_ml_dsa_oids::ML_DSA_87_ED448,
+                "1.3.6.1.5.5.7.6.51",
+                "MLDSA87-Ed448-SHAKE256",
+            ),
+            (
+                composite_ml_dsa_oids::ML_DSA_87_RSA_4096,
+                "1.3.6.1.5.5.7.6.53",
+                "MLDSA87-RSA4096-PSS-SHA512",
+            ),
+            (
+                composite_ml_dsa_oids::ML_DSA_87_ECDSA_P521,
+                "1.3.6.1.5.5.7.6.54",
+                "MLDSA87-ECDSA-P521-SHA512",
+            ),
+        ];
+
+        for (actual, expected, name) in EXPECTED {
+            assert_eq!(actual, expected, "{name} must be {expected}");
+            assert!(
+                actual.starts_with(composite_ml_dsa_oids::BASE),
+                "{name} must sit under the id-alg arc"
+            );
+        }
+    }
+
+    /// The Entrust arc must not reappear anywhere in this module.
+    #[test]
+    fn no_constant_uses_the_entrust_arc() {
+        for oid in [
+            composite_ml_dsa_oids::BASE,
             composite_ml_dsa_oids::ML_DSA_44_RSA_2048,
-            "2.16.840.1.114027.80.5.2.37"
-        );
-        assert_eq!(
-            composite_ml_dsa_oids::ML_DSA_65_ECDSA_P384,
-            "2.16.840.1.114027.80.5.2.41"
-        );
-        assert_eq!(
             composite_ml_dsa_oids::ML_DSA_44_ED25519,
-            "2.16.840.1.114027.80.5.2.43"
-        );
+            composite_ml_dsa_oids::ML_DSA_44_ECDSA_P256,
+            composite_ml_dsa_oids::ML_DSA_65_RSA_3072,
+            composite_ml_dsa_oids::ML_DSA_65_ECDSA_P384,
+            composite_ml_dsa_oids::ML_DSA_87_ECDSA_P384,
+            composite_ml_dsa_oids::ML_DSA_87_ED448,
+            composite_ml_dsa_oids::ML_DSA_87_RSA_4096,
+            composite_ml_dsa_oids::ML_DSA_87_ECDSA_P521,
+        ] {
+            assert!(
+                !oid.starts_with("2.16.840.1.114027"),
+                "{oid} is on the Entrust arc, which synta never emits"
+            );
+        }
     }
 }

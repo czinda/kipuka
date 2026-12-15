@@ -880,6 +880,23 @@ fn check_subject_dn_compliance(csr_der: &[u8]) -> Result<(), IssuanceError> {
 }
 
 /// Check key size from CSR against profile minimums.
+/// Whether an SPKI algorithm OID names a composite ML-DSA algorithm.
+///
+/// Composite ML-DSA lives under the `id-alg` arc 1.3.6.1.5.5.7.6, sub-arcs
+/// 37-54, per draft-ietf-lamps-pq-composite-sigs. The prefix is taken from
+/// synta's own [`COMPOSITE_MLDSA_ARC`] rather than written as a literal, so the
+/// gate cannot drift from the OIDs synta actually emits.
+///
+/// This previously tested the Entrust arc `2.16.840.1.114027.80.5.2`, which
+/// synta never produces. Every composite CSR therefore missed this branch, fell
+/// through to the "unknown algorithm (skipping size check)" arm, and
+/// `allow_composite_ml_dsa = false` rejected nothing at all.
+///
+/// [`COMPOSITE_MLDSA_ARC`]: synta_certificate::oids::COMPOSITE_MLDSA_ARC
+fn is_composite_ml_dsa(alg_oid: &[u32]) -> bool {
+    alg_oid.starts_with(synta_certificate::oids::COMPOSITE_MLDSA_ARC)
+}
+
 fn check_key_size(csr_der: &[u8], profile: &EnrollmentProfile) -> Result<(), IssuanceError> {
     // Parse the CSR to extract the public key info.
     let csr = synta_certificate::csr::CertificationRequest::from_der(csr_der).map_err(|e| {
@@ -978,8 +995,7 @@ fn check_key_size(csr_der: &[u8], profile: &EnrollmentProfile) -> Result<(), Iss
                         profile: profile.name.clone(),
                     });
                 }
-            } else if oid_str.starts_with("2.16.840.1.114027.80.5.2.") {
-                // Composite ML-DSA (draft-ietf-lamps-pq-composite-sigs-19)
+            } else if is_composite_ml_dsa(alg_oid) {
                 debug!(algorithm = %alg_name, oid = %oid_str, "CSR public key: composite ML-DSA");
                 if !profile.allow_composite_ml_dsa {
                     return Err(IssuanceError::AlgorithmNotAllowed {
@@ -1505,5 +1521,93 @@ mod issuance_error_classification_tests {
                 "a server/profile fault must map to Ca (500)"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod composite_arc_tests {
+    use super::is_composite_ml_dsa;
+
+    /// The `id-alg` arc, 1.3.6.1.5.5.7.6.
+    const ID_ALG: &[u32] = &[1, 3, 6, 1, 5, 5, 7, 6];
+    /// The Entrust arc this gate used to test, 2.16.840.1.114027.80.5.2.
+    const ENTRUST: &[u32] = &[2, 16, 840, 1, 114027, 80, 5, 2];
+
+    fn under(arc: &[u32], sub: u32) -> Vec<u32> {
+        let mut v = arc.to_vec();
+        v.push(sub);
+        v
+    }
+
+    /// Every registered composite sub-arc must be recognised.
+    ///
+    /// The sub-arcs are those pinned pair-by-pair by
+    /// `crate::ca::keygen::composite_sub_arc`.
+    #[test]
+    fn recognises_every_registered_composite_sub_arc() {
+        for sub in [37u32, 39, 40, 41, 43, 45, 46, 48, 49, 51, 52, 53, 54] {
+            assert!(
+                is_composite_ml_dsa(&under(ID_ALG, sub)),
+                "1.3.6.1.5.5.7.6.{sub} must be recognised as composite ML-DSA"
+            );
+        }
+    }
+
+    /// Regression guard: the Entrust arc must not satisfy the gate.
+    ///
+    /// While this branch tested `2.16.840.1.114027.80.5.2`, a composite CSR
+    /// fell through to the "unknown algorithm" arm and
+    /// `allow_composite_ml_dsa = false` rejected nothing.
+    #[test]
+    fn entrust_arc_is_not_composite() {
+        for sub in [37u32, 40, 46, 49, 54] {
+            assert!(
+                !is_composite_ml_dsa(&under(ENTRUST, sub)),
+                "the Entrust arc must not satisfy the composite gate"
+            );
+        }
+        assert!(!is_composite_ml_dsa(ENTRUST));
+    }
+
+    /// Plain ML-DSA and ML-KEM are handled by the PQC_ALGORITHMS table, not here.
+    #[test]
+    fn plain_pqc_oids_are_not_composite() {
+        // ML-DSA-44/65/87 (2.16.840.1.101.3.4.3.17-19)
+        for sub in [17u32, 18, 19] {
+            assert!(!is_composite_ml_dsa(&[2, 16, 840, 1, 101, 3, 4, 3, sub]));
+        }
+        // ML-KEM-512/768/1024 (2.16.840.1.101.3.4.4.1-3)
+        for sub in [1u32, 2, 3] {
+            assert!(!is_composite_ml_dsa(&[2, 16, 840, 1, 101, 3, 4, 4, sub]));
+        }
+    }
+
+    /// Classical algorithms must not be mistaken for composites.
+    #[test]
+    fn classical_oids_are_not_composite() {
+        // rsaEncryption 1.2.840.113549.1.1.1
+        assert!(!is_composite_ml_dsa(&[1, 2, 840, 113549, 1, 1, 1]));
+        // id-ecPublicKey 1.2.840.10045.2.1
+        assert!(!is_composite_ml_dsa(&[1, 2, 840, 10045, 2, 1]));
+    }
+
+    /// A sibling arc that shares all but the last prefix component must not match.
+    ///
+    /// Guards against a prefix comparison loose enough to accept 1.3.6.1.5.5.7.5
+    /// (id-pkix `id-acca`) or the bare 1.3.6.1.5.5.7 PKIX root.
+    #[test]
+    fn sibling_and_parent_arcs_do_not_match() {
+        assert!(!is_composite_ml_dsa(&[1, 3, 6, 1, 5, 5, 7, 5, 40]));
+        assert!(!is_composite_ml_dsa(&[1, 3, 6, 1, 5, 5, 7]));
+        assert!(!is_composite_ml_dsa(&[1, 3, 6, 1, 5, 5, 7, 60]));
+    }
+
+    /// The arc itself, with no sub-arc, is the prefix and does match.
+    ///
+    /// Recorded rather than asserted as desirable: a bare 1.3.6.1.5.5.7.6 is not
+    /// a key algorithm, but treating it as composite is the fail-closed answer.
+    #[test]
+    fn bare_arc_matches_fail_closed() {
+        assert!(is_composite_ml_dsa(ID_ALG));
     }
 }

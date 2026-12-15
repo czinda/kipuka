@@ -305,8 +305,21 @@ fn extract_extended_key_usage(cert_der: &[u8]) -> Vec<String> {
 /// RHELBU-3536 R21: the EST server SHOULD check the revocation status of
 /// client certificates presented for authentication.
 ///
-/// Uses the [`OcspClient`] when OCSP is configured; falls back to CRL
-/// checking when the OCSP responder is unreachable and soft-fail is enabled.
+/// Uses the [`OcspClient`] when OCSP is configured. CRL is only a fallback
+/// *within* that path, and a narrow one:
+///
+/// - When `[ocsp].enabled` is `false` — the default ([`crate::ocsp::OcspConfig`]) —
+///   this returns `Ok(())` without checking anything. No revocation check of
+///   any kind runs on a stock configuration.
+/// - When OCSP is enabled and `soft_fail` is `true` — also the default — both
+///   an `Unknown` status and a transport failure are accepted, and CRL is
+///   never consulted.
+/// - [`check_crl_fallback`] is reached only when OCSP is enabled, the OCSP
+///   request *errored*, and `soft_fail` is `false`.
+///
+/// Note the sense of `soft_fail`: it gates whether an OCSP failure is
+/// tolerated, so the CRL branch runs when soft-fail is **disabled**. Tracked
+/// by issue #19, which proposes making CRL an independent revocation source.
 pub(crate) async fn check_revocation(cert_der: &[u8], app: &Arc<AppState>) -> Result<(), String> {
     let ocsp_config = &app.config.ocsp;
 

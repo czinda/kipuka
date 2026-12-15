@@ -15,9 +15,10 @@ mod common;
 use common::{TestClient, TestServer, generate_test_csr};
 
 /// Full EST enrollment flow: cacerts → OTP → enroll → reenroll → csrattrs.
-#[ignore = "stub: requires full server wiring"]
 #[tokio::test]
 async fn est_full_enrollment_flow() {
+    const ENTITY: &str = "flow-test-device.kipuka.test";
+
     let server = TestServer::start().await;
     let client = TestClient::new(&server.base_url());
 
@@ -42,91 +43,58 @@ async fn est_full_enrollment_flow() {
     );
 
     // ── Step 2: Generate OTP via admin API ──────────────────────────────
-    let otp_resp = client
-        .admin_post(
-            "otp/generate",
-            &serde_json::json!({
-                "subject": "CN=flow-test-device.kipuka.test"
-            }),
-        )
-        .await;
-
-    // OTP generation may return 200 or 201 depending on implementation
-    let otp_status = otp_resp.status();
-    let otp_body = otp_resp.text().await.unwrap();
-
-    // If admin API is not fully wired, skip the OTP-dependent tests
-    let otp_token = if otp_status.is_success() {
-        serde_json::from_str::<serde_json::Value>(&otp_body)
-            .ok()
-            .and_then(|v| v.get("otp").and_then(|o| o.as_str()).map(String::from))
-    } else {
-        eprintln!(
-            "WARN: OTP generation returned {otp_status}, OTP-dependent steps will be skipped"
-        );
-        None
-    };
+    let otp = client.provision_otp(ENTITY).await;
 
     // ── Step 3: POST /simpleenroll with OTP ─────────────────────────────
-    let (csr_der, _key_der) = generate_test_csr("flow-test-device.kipuka.test", "rsa:2048");
+    let (csr_der, _key_der) = generate_test_csr(ENTITY, "rsa:2048");
+    let enroll_resp = client
+        .est_post_csr("simpleenroll", &csr_der, Some((ENTITY, &otp)))
+        .await;
 
-    if let Some(ref otp) = otp_token {
-        let enroll_resp = client
-            .est_post_csr("simpleenroll", &csr_der, Some(("", otp)))
-            .await;
+    let enroll_status = enroll_resp.status();
+    let enroll_ct = enroll_resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let enroll_body = enroll_resp.text().await.expect("enroll body readable");
+    assert_eq!(
+        enroll_status, 200,
+        "simpleenroll with a valid OTP must return 200, got {enroll_status}: {enroll_body}"
+    );
+    assert!(
+        enroll_ct.contains("application/pkcs7-mime"),
+        "simpleenroll response should be pkcs7-mime, got: {enroll_ct}"
+    );
+    let subjects = common::pki::est_response_cert_subjects(&enroll_body);
+    assert_eq!(
+        subjects,
+        vec![format!("CN = {ENTITY}")],
+        "simpleenroll must return one certificate naming the requested entity"
+    );
 
-        let enroll_status = enroll_resp.status();
-        assert!(
-            enroll_status == 200 || enroll_status == 202,
-            "simpleenroll should return 200 or 202, got: {enroll_status}"
-        );
-
-        if enroll_status == 200 {
-            let enroll_ct = enroll_resp
-                .headers()
-                .get("content-type")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("");
-            assert!(
-                enroll_ct.contains("application/pkcs7-mime"),
-                "simpleenroll response should be pkcs7-mime, got: {enroll_ct}"
-            );
-
-            let _cert_body = enroll_resp.bytes().await.unwrap();
-
-            // ── Step 4: POST /simplereenroll ─────────────────────────────
-            // Re-enrollment uses the certificate from step 3 as mTLS client cert.
-            // In a full implementation, we would configure the reqwest client with
-            // the issued certificate. For now, test that the endpoint accepts
-            // the request format.
-            let (reenroll_csr, _) = generate_test_csr("flow-test-device.kipuka.test", "rsa:2048");
-            let reenroll_resp = client
-                .est_post_csr("simplereenroll", &reenroll_csr, None)
-                .await;
-
-            let reenroll_status = reenroll_resp.status().as_u16();
-            // Without proper mTLS, expect 401 (auth required) — which is correct behavior
-            assert!(
-                reenroll_status == 200 || reenroll_status == 202 || reenroll_status == 401,
-                "simplereenroll should return 200, 202, or 401, got: {reenroll_status}"
-            );
-        }
-    } else {
-        // Without OTP, enrollment should be rejected
-        let enroll_resp = client.est_post_csr("simpleenroll", &csr_der, None).await;
-        assert_eq!(
-            enroll_resp.status(),
-            401,
-            "simpleenroll without auth should return 401"
-        );
-    }
+    // ── Step 4: POST /simplereenroll without mTLS ────────────────────────
+    // Re-enrollment requires the step-3 certificate as an mTLS client cert,
+    // which this HTTP-only harness cannot present, so the server must refuse.
+    let (reenroll_csr, _) = generate_test_csr(ENTITY, "rsa:2048");
+    let reenroll_resp = client
+        .est_post_csr("simplereenroll", &reenroll_csr, None)
+        .await;
+    let reenroll_status = reenroll_resp.status().as_u16();
+    assert!(
+        reenroll_status == 401 || reenroll_status == 403,
+        "simplereenroll without a client certificate must be refused, got {reenroll_status}"
+    );
 
     // ── Step 5: GET /csrattrs ───────────────────────────────────────────
+    // The harness configures no CSR attributes, so this is determinate;
+    // est_pqc_flow::csrattrs_pqc_oids covers the configured case.
     let csrattrs_resp = client.est_get("csrattrs").await;
-    let csrattrs_status = csrattrs_resp.status();
-    assert!(
-        csrattrs_status == 200 || csrattrs_status == 204,
-        "GET /csrattrs should return 200 or 204, got: {csrattrs_status}"
+    assert_eq!(
+        csrattrs_resp.status(),
+        204,
+        "with no attributes configured /csrattrs must return 204"
     );
 
     // ── Step 6: Verify audit log ────────────────────────────────────────
@@ -143,7 +111,6 @@ async fn est_full_enrollment_flow() {
 }
 
 /// Verify that /cacerts is accessible without any authentication.
-#[ignore = "stub: requires full server wiring"]
 #[tokio::test]
 async fn cacerts_no_auth_required() {
     let server = TestServer::start().await;
@@ -158,7 +125,6 @@ async fn cacerts_no_auth_required() {
 }
 
 /// Verify that /cacerts with an unknown EST label returns 404.
-#[ignore = "stub: requires full server wiring"]
 #[tokio::test]
 async fn cacerts_unknown_label_returns_404() {
     let server = TestServer::start().await;
@@ -173,7 +139,6 @@ async fn cacerts_unknown_label_returns_404() {
 }
 
 /// Verify that /csrattrs returns a valid response.
-#[ignore = "stub: requires full server wiring"]
 #[tokio::test]
 async fn csrattrs_returns_valid_response() {
     let server = TestServer::start().await;
@@ -187,38 +152,79 @@ async fn csrattrs_returns_valid_response() {
     );
 }
 
-/// Verify that POST /simpleenroll with OTP auth and CSR issues a certificate.
-#[ignore = "stub: requires full server wiring"]
+/// POST /simpleenroll with OTP auth issues a certificate for the requested name.
+///
+/// The end-to-end enrollment test, and for a long time the clearest example of
+/// why this suite reported more than it checked. It was `#[ignore]`d; it posted
+/// `{"subject": ...}` where the handler requires `entity_id`, so OTP generation
+/// returned 422; it then printed `SKIP` and returned `Ok`; it read `otp_body["otp"]`
+/// where the field is `token`; it sent an empty HTTP Basic username where the
+/// handler expects the entity id; and its final assertion accepted 200 *or* 202
+/// without looking at the body, so it would have passed on an empty response.
 #[tokio::test]
 async fn simpleenroll_with_otp_issues_cert() {
+    const ENTITY: &str = "otp-test-device.kipuka.test";
+
     let server = TestServer::start().await;
     let client = TestClient::new(&server.base_url());
 
-    let (csr_der, _key_der) = generate_test_csr("otp-test-device.kipuka.test", "rsa:2048");
-
-    // Generate OTP
-    let otp_resp = client
-        .admin_post(
-            "otp/generate",
-            &serde_json::json!({"subject": "CN=otp-test-device.kipuka.test"}),
-        )
-        .await;
-
-    if !otp_resp.status().is_success() {
-        eprintln!("SKIP: OTP generation not available");
-        return;
-    }
-
-    let otp_body: serde_json::Value = otp_resp.json().await.unwrap();
-    let otp = otp_body["otp"].as_str().unwrap();
+    let (csr_der, _key_der) = generate_test_csr(ENTITY, "rsa:2048");
+    let otp = client.provision_otp(ENTITY).await;
 
     let enroll_resp = client
-        .est_post_csr("simpleenroll", &csr_der, Some(("", otp)))
+        .est_post_csr("simpleenroll", &csr_der, Some((ENTITY, &otp)))
         .await;
 
+    let status = enroll_resp.status();
+    let body = enroll_resp
+        .text()
+        .await
+        .expect("enroll body must be readable");
+    assert_eq!(
+        status, 200,
+        "simpleenroll with a valid OTP must return 200, got {status}: {body}"
+    );
+
+    // The body must actually carry a certificate for the requested name.
+    let subjects = common::pki::est_response_cert_subjects(&body);
+    assert_eq!(
+        subjects.len(),
+        1,
+        "simpleenroll returns exactly one issued certificate, got {subjects:?}"
+    );
+    assert_eq!(
+        subjects[0],
+        format!("CN = {ENTITY}"),
+        "the issued certificate must name exactly the requested entity"
+    );
+}
+
+/// A single-use OTP cannot be replayed.
+///
+/// Guards the atomic consume in `auth::otp`. Worth having now that enrollment
+/// genuinely succeeds: before this, a replay test could not tell a consumed
+/// token from a server that never issued anything.
+#[tokio::test]
+async fn otp_cannot_be_reused_for_a_second_enrollment() {
+    const ENTITY: &str = "replay-device.kipuka.test";
+
+    let server = TestServer::start().await;
+    let client = TestClient::new(&server.base_url());
+    let otp = client.provision_otp(ENTITY).await;
+
+    let (first_csr, _) = generate_test_csr(ENTITY, "rsa:2048");
+    let first = client
+        .est_post_csr("simpleenroll", &first_csr, Some((ENTITY, &otp)))
+        .await;
+    assert_eq!(first.status(), 200, "the first use of an OTP must succeed");
+
+    let (second_csr, _) = generate_test_csr(ENTITY, "rsa:2048");
+    let second = client
+        .est_post_csr("simpleenroll", &second_csr, Some((ENTITY, &otp)))
+        .await;
+    let status = second.status();
     assert!(
-        enroll_resp.status() == 200 || enroll_resp.status() == 202,
-        "simpleenroll with valid OTP should return 200 or 202, got: {}",
-        enroll_resp.status()
+        status == 401 || status == 403,
+        "a single-use OTP must be refused on reuse, got {status}"
     );
 }

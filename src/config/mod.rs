@@ -551,6 +551,70 @@ ca_id = "nonexistent"
     /// rather than `Config::from_file`, because the realistic example enables
     /// TLS with deployment paths that do not exist in the test sandbox (the
     /// full validator hard-fails on missing TLS files by design).
+    /// Every shipped configuration under `contrib/` must parse and pass
+    /// `[audit]` validation.
+    ///
+    /// Added after removing the `[audit]` file-rotation keys: two shipped
+    /// configs (`contrib/beaker/kipuka-test.toml` and the config written by
+    /// `contrib/beaker/setup.sh`) set `log_path` and `rotation_policy`, and
+    /// nothing in the test suite would have caught that they no longer start.
+    /// The existing guards covered only `kipuka.toml.example`, the README
+    /// snippet and `kipuka-ha.toml`.
+    #[test]
+    fn every_shipped_contrib_config_parses_and_validates_audit() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, out);
+                } else if path.extension().is_some_and(|e| e == "toml") {
+                    out.push(path);
+                }
+            }
+        }
+
+        // Known-broken, tracked separately: this file was written against a
+        // schema kipuka never had. It sets `[server].listen`, `[tls].cert`,
+        // `[db].url`, `[[ca]].cert`, `[audit].file`, `[audit].events`,
+        // `[admin].auth` and `[admin].bearer_token_env`, none of which exist,
+        // plus `[otp].hash_algorithm = "argon2id"` for a hash kipuka does not
+        // implement. It has never been able to start. Tracked by issue #51;
+        // remove this exception when the file is rewritten against the real
+        // schema.
+        const KNOWN_BROKEN: &[&str] = &["kipuka-freeipa.toml"];
+
+        let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/contrib"));
+        let mut configs = Vec::new();
+        walk(root, &mut configs);
+        configs.sort();
+        configs.retain(|p| {
+            !p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| KNOWN_BROKEN.contains(&n))
+        });
+        assert!(
+            configs.len() >= 10,
+            "expected the shipped contrib configs to be found, got {}",
+            configs.len()
+        );
+
+        for path in &configs {
+            let content = std::fs::read_to_string(path)
+                .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+            let cfg: Config = toml::from_str(&content)
+                .unwrap_or_else(|e| panic!("{} must parse as Config: {e}", path.display()));
+            cfg.audit.validate().unwrap_or_else(|e| {
+                panic!(
+                    "{} sets an unsupported [audit] option, so it would not start: {e}",
+                    path.display()
+                )
+            });
+        }
+    }
+
     #[test]
     fn ha_example_config_is_valid() {
         let path = concat!(
