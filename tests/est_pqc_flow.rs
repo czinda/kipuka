@@ -36,19 +36,23 @@ async fn enroll_mldsa44() {
     let server = TestServer::start().await;
     let client = TestClient::new(&server.base_url());
 
-    let (csr_der, _key_pem) = pki::generate_mldsa_csr("mldsa44-device.test", "ml-dsa-44")
-        .expect("failed to generate ML-DSA-44 CSR");
+    const ENTITY: &str = "mldsa44-device.test";
+    let (csr_der, _key_pem) =
+        pki::generate_mldsa_csr(ENTITY, "ml-dsa-44").expect("failed to generate ML-DSA-44 CSR");
 
-    // Attempt enrollment (may need OTP depending on server config)
+    // Authenticate for real: with a provisioned OTP a 401 means the test is
+    // broken, not that the CA declined the algorithm.
+    let otp = client.provision_otp(ENTITY).await;
+
     let resp = client
-        .est_post_csr("simpleenroll", &csr_der, Some(("", "test-pqc-otp")))
+        .est_post_csr("simpleenroll", &csr_der, Some((ENTITY, &otp)))
         .await;
 
     let status = resp.status().as_u16();
-    // Accept 200 (issued), 202 (deferred), or 400 (unsupported by CA backend)
+    // 200 (issued) or 400 (the CA backend declines ML-DSA — see issue #13).
     assert!(
-        status == 200 || status == 202 || status == 400 || status == 401,
-        "ML-DSA-44 enrollment should return 200/202/400/401, got: {status}"
+        status == 200 || status == 400,
+        "ML-DSA-44 enrollment should return 200 or 400, got: {status}"
     );
 }
 
@@ -64,17 +68,23 @@ async fn enroll_mldsa65() {
     let server = TestServer::start().await;
     let client = TestClient::new(&server.base_url());
 
-    let (csr_der, _key_pem) = pki::generate_mldsa_csr("mldsa65-device.test", "ml-dsa-65")
-        .expect("failed to generate ML-DSA-65 CSR");
+    const ENTITY: &str = "mldsa65-device.test";
+    let (csr_der, _key_pem) =
+        pki::generate_mldsa_csr(ENTITY, "ml-dsa-65").expect("failed to generate ML-DSA-65 CSR");
+
+    // Authenticate for real: with a provisioned OTP a 401 means the test is
+    // broken, not that the CA declined the algorithm.
+    let otp = client.provision_otp(ENTITY).await;
 
     let resp = client
-        .est_post_csr("simpleenroll", &csr_der, Some(("", "test-pqc-otp")))
+        .est_post_csr("simpleenroll", &csr_der, Some((ENTITY, &otp)))
         .await;
 
     let status = resp.status().as_u16();
+    // 200 (issued) or 400 (the CA backend declines ML-DSA — see issue #13).
     assert!(
-        status == 200 || status == 202 || status == 400 || status == 401,
-        "ML-DSA-65 enrollment should return 200/202/400/401, got: {status}"
+        status == 200 || status == 400,
+        "ML-DSA-65 enrollment should return 200 or 400, got: {status}"
     );
 }
 
@@ -90,17 +100,23 @@ async fn enroll_mldsa87() {
     let server = TestServer::start().await;
     let client = TestClient::new(&server.base_url());
 
-    let (csr_der, _key_pem) = pki::generate_mldsa_csr("mldsa87-device.test", "ml-dsa-87")
-        .expect("failed to generate ML-DSA-87 CSR");
+    const ENTITY: &str = "mldsa87-device.test";
+    let (csr_der, _key_pem) =
+        pki::generate_mldsa_csr(ENTITY, "ml-dsa-87").expect("failed to generate ML-DSA-87 CSR");
+
+    // Authenticate for real: with a provisioned OTP a 401 means the test is
+    // broken, not that the CA declined the algorithm.
+    let otp = client.provision_otp(ENTITY).await;
 
     let resp = client
-        .est_post_csr("simpleenroll", &csr_der, Some(("", "test-pqc-otp")))
+        .est_post_csr("simpleenroll", &csr_der, Some((ENTITY, &otp)))
         .await;
 
     let status = resp.status().as_u16();
+    // 200 (issued) or 400 (the CA backend declines ML-DSA — see issue #13).
     assert!(
-        status == 200 || status == 202 || status == 400 || status == 401,
-        "ML-DSA-87 enrollment should return 200/202/400/401, got: {status}"
+        status == 200 || status == 400,
+        "ML-DSA-87 enrollment should return 200 or 400, got: {status}"
     );
 }
 
@@ -108,7 +124,8 @@ async fn enroll_mldsa87() {
 
 /// Server-side keygen with ML-KEM-512.
 #[tokio::test]
-#[ignore = "requires OpenSSL 3.5+, HSM integration, and fully wired serverkeygen"]
+#[ignore = "placeholder: sends an RSA CSR, so it does not exercise ML-KEM at all; \
+real coverage needs the KRA-backed SSKG path (issue #13)"]
 async fn serverkeygen_mlkem512() {
     if !pqc_available() {
         eprintln!("SKIP: OpenSSL 3.5+ not available for ML-KEM-512 test");
@@ -121,23 +138,28 @@ async fn serverkeygen_mlkem512() {
     // For serverkeygen, the client sends a CSR requesting server-generated keys.
     // The key type request is typically embedded in CSR attributes or negotiated
     // via the EST label configuration.
-    let (csr_der, _) = common::generate_test_csr("mlkem512-device.test", "rsa:2048");
+    // NOTE: this requests an RSA key, not ML-KEM-512. Nothing below is
+    // evidence that ML-KEM server-side keygen works; see issue #13.
+    const ENTITY: &str = "mlkem512-device.test";
+    let (csr_der, _) = common::generate_test_csr(ENTITY, "rsa:2048");
+    let otp = client.provision_otp(ENTITY).await;
 
     let resp = client
-        .est_post_csr("serverkeygen", &csr_der, Some(("", "test-pqc-otp")))
+        .est_post_csr("serverkeygen", &csr_der, Some((ENTITY, &otp)))
         .await;
 
-    let status = resp.status().as_u16();
-    // Accept any non-500 response — 200 (issued), 401 (auth), 501 (not impl)
-    assert!(
-        status < 500,
-        "serverkeygen ML-KEM-512 should not return 5xx, got: {status}"
+    // With serverkeygen enabled and a valid OTP this is determinate.
+    assert_eq!(
+        resp.status().as_u16(),
+        200,
+        "serverkeygen with a classical CSR must succeed"
     );
 }
 
 /// Server-side keygen with ML-KEM-768.
 #[tokio::test]
-#[ignore = "requires OpenSSL 3.5+, HSM integration, and fully wired serverkeygen"]
+#[ignore = "placeholder: sends an RSA CSR, so it does not exercise ML-KEM at all; \
+real coverage needs the KRA-backed SSKG path (issue #13)"]
 async fn serverkeygen_mlkem768() {
     if !pqc_available() {
         eprintln!("SKIP: OpenSSL 3.5+ not available for ML-KEM-768 test");
@@ -147,22 +169,28 @@ async fn serverkeygen_mlkem768() {
     let server = TestServer::start().await;
     let client = TestClient::new(&server.base_url());
 
-    let (csr_der, _) = common::generate_test_csr("mlkem768-device.test", "rsa:2048");
+    // NOTE: this requests an RSA key, not ML-KEM-768. Nothing below is
+    // evidence that ML-KEM server-side keygen works; see issue #13.
+    const ENTITY: &str = "mlkem768-device.test";
+    let (csr_der, _) = common::generate_test_csr(ENTITY, "rsa:2048");
+    let otp = client.provision_otp(ENTITY).await;
 
     let resp = client
-        .est_post_csr("serverkeygen", &csr_der, Some(("", "test-pqc-otp")))
+        .est_post_csr("serverkeygen", &csr_der, Some((ENTITY, &otp)))
         .await;
 
-    let status = resp.status().as_u16();
-    assert!(
-        status < 500,
-        "serverkeygen ML-KEM-768 should not return 5xx, got: {status}"
+    // With serverkeygen enabled and a valid OTP this is determinate.
+    assert_eq!(
+        resp.status().as_u16(),
+        200,
+        "serverkeygen with a classical CSR must succeed"
     );
 }
 
 /// Server-side keygen with ML-KEM-1024.
 #[tokio::test]
-#[ignore = "requires OpenSSL 3.5+, HSM integration, and fully wired serverkeygen"]
+#[ignore = "placeholder: sends an RSA CSR, so it does not exercise ML-KEM at all; \
+real coverage needs the KRA-backed SSKG path (issue #13)"]
 async fn serverkeygen_mlkem1024() {
     if !pqc_available() {
         eprintln!("SKIP: OpenSSL 3.5+ not available for ML-KEM-1024 test");
@@ -172,16 +200,21 @@ async fn serverkeygen_mlkem1024() {
     let server = TestServer::start().await;
     let client = TestClient::new(&server.base_url());
 
-    let (csr_der, _) = common::generate_test_csr("mlkem1024-device.test", "rsa:2048");
+    // NOTE: this requests an RSA key, not ML-KEM-1024. Nothing below is
+    // evidence that ML-KEM server-side keygen works; see issue #13.
+    const ENTITY: &str = "mlkem1024-device.test";
+    let (csr_der, _) = common::generate_test_csr(ENTITY, "rsa:2048");
+    let otp = client.provision_otp(ENTITY).await;
 
     let resp = client
-        .est_post_csr("serverkeygen", &csr_der, Some(("", "test-pqc-otp")))
+        .est_post_csr("serverkeygen", &csr_der, Some((ENTITY, &otp)))
         .await;
 
-    let status = resp.status().as_u16();
-    assert!(
-        status < 500,
-        "serverkeygen ML-KEM-1024 should not return 5xx, got: {status}"
+    // With serverkeygen enabled and a valid OTP this is determinate.
+    assert_eq!(
+        resp.status().as_u16(),
+        200,
+        "serverkeygen with a classical CSR must succeed"
     );
 }
 
@@ -254,14 +287,22 @@ async fn enroll_composite_mldsa44_p256() {
 
             let csr_der = std::fs::read(&csr_der_path).unwrap();
 
+            let otp = client.provision_otp("composite-device.test").await;
             let resp = client
-                .est_post_csr("simpleenroll", &csr_der, Some(("", "test-pqc-otp")))
+                .est_post_csr(
+                    "simpleenroll",
+                    &csr_der,
+                    Some(("composite-device.test", &otp)),
+                )
                 .await;
 
             let resp_status = resp.status().as_u16();
+            // 200 (issued) or 400 (the CA backend declines composite ML-DSA —
+            // see issue #13). A 401 would mean the test, not the server, is
+            // broken, and a 5xx is never acceptable.
             assert!(
-                resp_status < 500,
-                "composite enrollment should not return 5xx, got: {resp_status}"
+                resp_status == 200 || resp_status == 400,
+                "composite enrollment should return 200 or 400, got: {resp_status}"
             );
         }
         _ => {

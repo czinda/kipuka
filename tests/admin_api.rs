@@ -9,7 +9,7 @@
 #[allow(dead_code)]
 mod common;
 
-use common::{TestClient, TestServer};
+use common::{TestClient, TestServer, generate_test_csr};
 
 // ── OTP Management ──────────────────────────────────────────────────────────
 
@@ -52,18 +52,34 @@ async fn otp_list_returns_array() {
     let server = TestServer::start().await;
     let client = TestClient::new(&server.base_url());
 
+    // A fresh server has issued no tokens.
     let resp = client.admin_get("otp").await;
     let status = resp.status();
+    let body = resp.text().await.expect("list body readable");
+    assert_eq!(status, 200, "GET /admin/otp must return 200, got {status}");
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(&body).expect("OTP listing must be a JSON array");
+    assert!(rows.is_empty(), "a fresh server lists no OTPs, got {body}");
 
-    if status.is_success() {
-        let body: serde_json::Value = resp.json().await.unwrap();
-        assert!(
-            body.is_array() || body.get("otps").is_some_and(|v| v.is_array()),
-            "OTP list response must be an array or contain an 'otps' array"
-        );
-    } else {
-        eprintln!("WARN: OTP list returned {status}");
-    }
+    // After provisioning one, it is listed, exactly once.
+    const ENTITY: &str = "otp-list-device.test";
+    client.provision_otp(ENTITY).await;
+    let rows: Vec<serde_json::Value> = serde_json::from_str(
+        &client
+            .admin_get("otp")
+            .await
+            .text()
+            .await
+            .expect("list body readable"),
+    )
+    .expect("OTP listing must be a JSON array");
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r.get("entity_id").and_then(|e| e.as_str()) == Some(ENTITY))
+            .count(),
+        1,
+        "the provisioned token must be listed once, got {rows:?}"
+    );
 }
 
 /// DELETE /admin/otp/{id} for an absent id returns 404.
@@ -169,20 +185,28 @@ async fn cas_list_returns_configured_cas() {
 
     let resp = client.admin_get("cas").await;
     let status = resp.status();
+    let body = resp.text().await.expect("cas body readable");
+    assert_eq!(status, 200, "GET /admin/cas must return 200, got {status}");
 
-    if status.is_success() {
-        let body: serde_json::Value = resp.json().await.unwrap();
-        // Should contain at least the default CA
-        let cas = body
-            .as_array()
-            .or_else(|| body.get("cas").and_then(|v| v.as_array()));
-
-        if let Some(cas) = cas {
-            assert!(!cas.is_empty(), "CA list should not be empty");
-        }
-    } else {
-        eprintln!("WARN: CAs list returned {status}");
-    }
+    // The harness configures exactly one CA, so its listing is determinate.
+    let cas: Vec<serde_json::Value> =
+        serde_json::from_str(&body).expect("CA listing must be a JSON array");
+    assert_eq!(cas.len(), 1, "the harness configures one CA, got {body}");
+    assert_eq!(cas[0].get("id").and_then(|v| v.as_str()), Some("default"));
+    assert_eq!(
+        cas[0].get("is_default").and_then(|v| v.as_bool()),
+        Some(true)
+    );
+    assert_eq!(
+        cas[0].get("key_type").and_then(|v| v.as_str()),
+        Some("ec:P-256"),
+        "the listed key type must match the configured CA key"
+    );
+    assert_eq!(
+        cas[0].get("hsm_backed").and_then(|v| v.as_bool()),
+        Some(false),
+        "the harness CA is a software key, not HSM-backed"
+    );
 }
 
 /// GET /admin/cas/{id} returns details for a specific CA.
@@ -193,12 +217,13 @@ async fn cas_get_default_ca() {
 
     let resp = client.admin_get("cas/default").await;
     let status = resp.status();
-
-    // The default CA should always exist
-    assert!(
-        status == 200 || status == 404,
-        "GET /admin/cas/default should return 200 or 404, got: {status}"
+    let body = resp.text().await.expect("ca body readable");
+    assert_eq!(
+        status, 200,
+        "the configured default CA must be retrievable, got {status}: {body}"
     );
+    let ca: serde_json::Value = serde_json::from_str(&body).expect("CA detail must be JSON");
+    assert_eq!(ca.get("id").and_then(|v| v.as_str()), Some("default"));
 }
 
 /// GET /admin/cas/{id} for unknown CA returns 404.
@@ -225,16 +250,31 @@ async fn health_returns_status() {
 
     let resp = client.admin_get("health").await;
     let status = resp.status();
-
-    assert!(
-        status.is_success(),
-        "GET /admin/health should return 2xx, got: {status}"
+    let body = resp.text().await.expect("health body readable");
+    assert_eq!(
+        status, 200,
+        "GET /admin/health must return 200, got {status}"
     );
 
-    let body: serde_json::Value = resp.json().await.unwrap();
-    assert!(
-        body.get("status").is_some(),
-        "health response must include a 'status' field"
+    let health: serde_json::Value = serde_json::from_str(&body).expect("health must be JSON");
+    assert_eq!(
+        health.get("status").and_then(|v| v.as_str()),
+        Some("healthy"),
+        "a working server must report itself healthy, got {body}"
+    );
+    // The CA counts are what a monitor acts on, so pin them against the one
+    // CA the harness configures.
+    assert_eq!(
+        health.get("ca_count").and_then(serde_json::Value::as_i64),
+        Some(1),
+        "ca_count must count the configured CAs, got {body}"
+    );
+    assert_eq!(
+        health
+            .get("healthy_ca_count")
+            .and_then(serde_json::Value::as_i64),
+        Some(1),
+        "the single configured CA must be counted healthy, got {body}"
     );
 }
 
@@ -246,10 +286,17 @@ async fn health_db_returns_status() {
 
     let resp = client.admin_get("health/db").await;
     let status = resp.status();
+    let body = resp.text().await.expect("db health body readable");
+    assert_eq!(
+        status, 200,
+        "GET /admin/health/db must return 200, got {status}"
+    );
 
-    assert!(
-        status.is_success(),
-        "GET /admin/health/db should return 2xx, got: {status}"
+    let health: serde_json::Value = serde_json::from_str(&body).expect("db health must be JSON");
+    assert_eq!(
+        health.get("status").and_then(|v| v.as_str()),
+        Some("healthy"),
+        "the harness database is reachable, so it must report healthy, got {body}"
     );
 }
 
@@ -261,10 +308,23 @@ async fn health_ca_returns_status() {
 
     let resp = client.admin_get("health/ca").await;
     let status = resp.status();
+    let body = resp.text().await.expect("ca health body readable");
+    assert_eq!(
+        status, 200,
+        "GET /admin/health/ca must return 200, got {status}"
+    );
 
-    assert!(
-        status.is_success() || status == 503,
-        "GET /admin/health/ca should return 2xx or 503, got: {status}"
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(&body).expect("CA health must be a JSON array");
+    assert_eq!(rows.len(), 1, "the harness configures one CA, got {body}");
+    assert_eq!(
+        rows[0].get("ca_id").and_then(|v| v.as_str()),
+        Some("default")
+    );
+    assert_eq!(
+        rows[0].get("health").and_then(|v| v.as_str()),
+        Some("Healthy"),
+        "the configured CA must report healthy, got {body}"
     );
 }
 
@@ -276,11 +336,19 @@ async fn health_hsm_returns_status() {
 
     let resp = client.admin_get("health/hsm").await;
     let status = resp.status();
+    let body = resp.text().await.expect("hsm body readable");
+    assert_eq!(
+        status, 200,
+        "GET /admin/health/hsm must return 200, got {status}"
+    );
 
-    // HSM may not be configured — 200 (not configured) or 503 (unavailable)
-    assert!(
-        status.is_success() || status == 503 || status == 501,
-        "GET /admin/health/hsm should return 2xx, 501, or 503, got: {status}"
+    // The harness configures no HSM, so the endpoint must say exactly that
+    // rather than report a degraded or unavailable token.
+    let health: serde_json::Value = serde_json::from_str(&body).expect("HSM health must be JSON");
+    assert_eq!(
+        health.get("status").and_then(|v| v.as_str()),
+        Some("not_configured"),
+        "with no HSM configured the status must be not_configured, got {body}"
     );
 }
 
@@ -292,18 +360,62 @@ async fn certs_list_returns_array() {
     let server = TestServer::start().await;
     let client = TestClient::new(&server.base_url());
 
+    // A fresh server has issued nothing.
     let resp = client.admin_get("certs").await;
     let status = resp.status();
+    let body = resp.text().await.expect("certs body readable");
+    assert_eq!(
+        status, 200,
+        "GET /admin/certs must return 200, got {status}"
+    );
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(&body).expect("cert listing must be a JSON array");
+    assert!(
+        rows.is_empty(),
+        "a fresh server has issued no certificates, got {body}"
+    );
 
-    if status.is_success() {
-        let body: serde_json::Value = resp.json().await.unwrap();
-        assert!(
-            body.is_array() || body.get("certificates").is_some_and(|v| v.is_array()),
-            "certs list should be an array or contain a 'certificates' array"
-        );
-    } else {
-        eprintln!("WARN: certs list returned {status}");
-    }
+    // An enrollment must land in the inventory the listing reads.
+    const ENTITY: &str = "cert-list-device.test";
+    let otp = client.provision_otp(ENTITY).await;
+    let (csr_der, _) = generate_test_csr(ENTITY, "rsa:2048");
+    let enroll = client
+        .est_post_csr("simpleenroll", &csr_der, Some((ENTITY, &otp)))
+        .await;
+    assert_eq!(enroll.status(), 200, "enrollment must succeed");
+
+    let rows: Vec<serde_json::Value> = serde_json::from_str(
+        &client
+            .admin_get("certs")
+            .await
+            .text()
+            .await
+            .expect("certs body readable"),
+    )
+    .expect("cert listing must be a JSON array");
+    assert_eq!(
+        rows.len(),
+        1,
+        "the issued certificate must be inventoried, got {rows:?}"
+    );
+    assert_eq!(
+        rows[0].get("subject").and_then(|v| v.as_str()),
+        Some(format!("CN={ENTITY}").as_str()),
+        "the inventoried certificate must name the enrolled entity, got {:?}",
+        rows[0]
+    );
+    assert_eq!(
+        rows[0].get("status").and_then(|v| v.as_str()),
+        Some("active"),
+        "a freshly issued certificate must be inventoried as active"
+    );
+    assert!(
+        rows[0]
+            .get("serial")
+            .and_then(|v| v.as_str())
+            .is_some_and(|sn| !sn.is_empty()),
+        "the inventory row must carry the issued serial"
+    );
 }
 
 /// POST /admin/certs/{serial}/revoke for unknown serial returns 404.
