@@ -48,10 +48,12 @@ pub mod named_curve_oids {
     pub const P384: &str = "1.3.132.0.34";
 }
 
-/// Composite ML-DSA OID base arc (2.16.840.1.114027.80.5.2).
+/// Composite ML-DSA OID base arc (`id-alg`, 1.3.6.1.5.5.7.6).
 ///
-/// Sub-arcs 37-54 define various composite ML-DSA + traditional combinations.
-pub const COMPOSITE_ML_DSA_BASE: &str = "2.16.840.1.114027.80.5.2";
+/// Sub-arcs 37-54 define the composite ML-DSA + traditional combinations
+/// registered by draft-ietf-lamps-pq-composite-sigs. This was previously the
+/// Entrust arc 2.16.840.1.114027.80.5.2, which synta never emits.
+pub const COMPOSITE_ML_DSA_BASE: &str = "1.3.6.1.5.5.7.6";
 
 /// Key algorithm detected from SubjectPublicKeyInfo in a CSR.
 ///
