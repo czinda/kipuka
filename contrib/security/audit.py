@@ -6,11 +6,11 @@ from pathlib import Path
 import subprocess
 import sys
 
-# sqlx-mysql 0.8.6 only calls RSA PUBLIC-KEY encryption during authentication.
-# Reassess on any SQLx/RSA change. See docs/dependency-exceptions.md.
-EXCEPTIONS = {
-    ("RUSTSEC-2023-0071", "rsa", "0.9.10"): datetime.date(2026, 10, 5),
-}
+# Reviewed, version-scoped, expiring exceptions. See docs/dependency-exceptions.md.
+# Keyed by (advisory id, package name, package version); an entry stops being
+# honoured on its expiry date, so each one must be re-reviewed rather than
+# inherited. Empty means every advisory currently fails the job.
+EXCEPTIONS: dict[tuple[str, str, str], datetime.date] = {}
 
 
 def evaluate(report, today):
