@@ -202,6 +202,13 @@ impl TlsConfigBuilder {
             return Err(TlsError::Config("no certificate chain loaded".into()));
         }
 
+        // rustls 0.23.48 deprecates the ring provider for lacking post-quantum
+        // algorithms. The workspace already carries `rustls-native-ossl`, whose
+        // `default_provider()` is the PQC-capable replacement, but swapping the
+        // server's crypto provider changes the offered suites and key exchange
+        // groups and is tracked separately with PQC issuance (#17). Keep the
+        // current provider until that migration lands.
+        #[allow(deprecated)]
         let provider = Arc::new(ring_provider::default_provider());
 
         let mut config = if let Some(verifier) = self.client_verifier {

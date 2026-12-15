@@ -1,27 +1,54 @@
-# Dependency review — 2026-09-05
+# Dependency review — 2026-12-15
 
 Synta is pinned to commit `1fbba09dd92fdd37ac87426c0cac202c36bd55fe`.
-The lockfile updates h2 to 0.4.16 (RUSTSEC-2026-0258), anyhow to 1.0.103,
-and event-listener to 5.4.2, removing the reported fixed-version findings.
 
-## Scoped exception: RSA 0.9.10 / RUSTSEC-2023-0071
+## Scoped exceptions: none
 
-Expires: **2026-10-05**. Reassess earlier on a SQLx/RSA dependency change.
-The dependency is introduced by sqlx-mysql 0.8.6 (including SQLx macros).
-Inspection of its `src/connection/auth.rs` shows only `RsaPublicKey`, public-key
-parsing and OAEP encryption of the database authentication secret. It does not
-perform RSA private-key signing or decryption. Kipuka's CA private-key operations
-use OpenSSL/Synta or PKCS#11, not this crate. Consequently the reported private-key
-timing operation is not reachable through this dependency path. The package is
-still affected and must not be reused for private-key operations.
+`contrib/security/audit.py` carries an empty `EXCEPTIONS` table, so every
+vulnerability advisory and every unsoundness warning fails the Security Audit
+job. Nothing is suppressed.
 
-`contrib/security/audit.py` reports this exception explicitly, matches the exact
-package version and refuses it after expiry. Other vulnerability advisories and
-unsoundness warnings fail the job. This replaces blanket CI suppression.
+The previous exception for RSA 0.9.10 / RUSTSEC-2023-0071 (reviewed 2026-09-05,
+expiring 2026-10-05) has been removed: SQLx 0.9 no longer pulls `rsa` into the
+graph, so the entry matched nothing and would have failed on expiry regardless.
+
+### Adding one
+
+An exception is keyed by `(advisory id, package name, package version)` and
+carries an expiry date, so it stops being honoured rather than being inherited.
+Record the reachability argument here before adding a key, and reassess on any
+dependency change that touches the affected path.
+
+## Advisories cleared in this review
+
+Lockfile-only updates, no source changes:
+
+| Advisory | Package | Was | Now | Patched from |
+| --- | --- | --- | --- | --- |
+| RUSTSEC-2026-0594 | `cookie` | 0.18.1 | 0.18.4 | 0.18.3 |
+| RUSTSEC-2026-0459 | `libsqlite3-sys` | 0.30.1 | 0.40.0 | 0.39.0 |
+| RUSTSEC-2026-0538 | `quinn-udp` | 0.5.15 | 0.5.16 | 0.5.16 |
+| RUSTSEC-2026-0486 (unsound) | `rustix` | 1.1.4 | 1.1.6 | 1.1.6 |
+
+`quinn-udp` reaches the lockfile through an optional `reqwest` feature that this
+workspace does not enable; it is resolved here because `cargo audit` reads
+`Cargo.lock`, which is feature-independent.
+
+The yanked `serde` 1.0.229 (with `serde_core`/`serde_derive`), `spin` 0.9.8 and
+`pin-project-lite` 0.2.17 were moved to their current releases in the same pass.
 
 ## Remaining informational findings
 
-`rustls-pemfile` is unmaintained and `spin` 0.9.8 is yanked in the current graph.
-These remain visible in the audit output. Neither is treated as proof of a
-remotely exploitable CA key issue. Migration to maintained PEM parsing and the
-transitive RSA/spin replacement requires separate compatibility verification.
+`chrono` 0.4.45 (RUSTSEC-2026-0543) and `rustls-pemfile` 2.2.0
+(RUSTSEC-2025-0134) are unmaintained. These stay visible in the audit output and
+do not fail the job. Neither is proof of a remotely exploitable CA key issue;
+migrating off them needs separate compatibility verification.
+
+## Pinning note: `foreign-types`
+
+`crates/kipuka-coap` must declare `foreign-types = "0.3"` — the major that the
+`openssl` crate itself depends on — so that `SslRef` implements the
+`ForeignTypeRef` trait imported for `as_ptr()`. A 0.5 bump puts a second
+`foreign-types-shared` in the graph and breaks the build with E0599. Dependabot
+is configured to ignore major and minor updates to it; bump it only together
+with `openssl`.
