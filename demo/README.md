@@ -29,7 +29,8 @@ direct-signing path); others are wired but off by default or simply outside the
 demo's scope (Multi-CA HA needs `[ha].enabled`; `/serverkeygen` needs
 `[est].serverkeygen`; `/fullcmc` needs `[est].fullcmc`; CMS-EST and OTP
 authentication are live). These are presented only as roadmap, never
-demonstrated — see the repo's `CLAUDE.md` status legend and its tracking issues.
+demonstrated — see the repo's `CLAUDE.md` status legend and its tracking issues
+#5–#22.
 
 ## Prerequisites
 
