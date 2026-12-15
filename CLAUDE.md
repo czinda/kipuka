@@ -16,11 +16,18 @@ Capability claims in this file are tagged:
 
 A gap audit on 2026-09-15 filed tracking issues **#5–#22** for every ⛔/🟡 item. Do not
 describe a ⛔ item as working in commits, docs, or user-facing output until its issue closes.
-(#23 and #24 track the CoAP audit-durability gaps and came from the NIAP Tier-1 set, not
-this audit; #25 and #26 are pull requests, not issues.)
+(#23 and #24 track the CoAP audit-durability gaps and came from the NIAP Tier-1 set, not this
+audit; #25 and #26 are pull requests, not issues.)
 
-Issue numbers in this file are GitHub `czinda/kipuka` numbers. The GitLab source project
-numbers the same issues **+4** (GitHub #5 = GitLab #9) — never copy a GitLab number here.
+**Issue numbering**: that audit was mirrored from GitLab and this file originally cited the
+GitLab numbers. The GitHub numbers are four lower (GitLab #9–#26 are GitHub #5–#22; GitLab
+#21 is GitHub #17). References below are GitHub numbers on `czinda/kipuka` — never copy a
+GitLab number here.
+
+**The audit was run against branch `niap-tier1-authz` and some of its findings were already
+stale when filed, or have since been fixed. Verify against the tree before repeating a
+claim from it** — notably #17 (serverkeygen) and #10 (CMS-EST routes), both of which
+described working code as absent.
 
 ## Build & Test
 - Build: `cargo build`
@@ -32,19 +39,6 @@ numbers the same issues **+4** (GitHub #5 = GitLab #9) — never copy a GitLab n
 ## Architecture
 - Workspace with internal crates: kipuka-est, kipuka-hsm, kipuka-otp, kipuka-util, kipuka-dogtag, kipuka-coap (plus kipuka-cli, kipuka-keygen)
 - ✅ EST operations: /cacerts, /simpleenroll, /simplereenroll, /csrattrs
-- 🟡 /serverkeygen — reachable but signs the client CSR; does **not** generate a server-side key pair (RFC 7030 §4.4) — #17
-- ⛔ /fullcmc — route commented out and `fullcmc` feature gate undefined (#11); CRMF requests unsupported even once enabled (#16)
-- ⛔ CMS-EST endpoints (RFC 8295) /cms/* — router nest commented out; not reachable (#10)
-- 🟡 CMP protocol (RFC 4210) — general-message (genm) returns empty GenRepContent; request/response ASN.1 partial (#15)
-- 🟡 STAR certificates (RFC 8739) — the runtime wiring **has** landed: `StarManager` is built and `spawn_renewal_task` started from `main.rs` when `[star].enabled`, and `tests/star_flow.rs` drives issuance/renewal/restart/cancellation through the production router. Routes return 503 only when STAR is disabled in config. Residual gap (#7): `contrib/conformance/kipuka-conformance.toml` still sets `min_lifetime_secs`/`max_lifetime_secs`/`max_renewals`, which are not `StarConfig` fields, so that config fails to parse under `deny_unknown_fields`
-- 🟡 synta-cmc: RFC 5272 CMC (PKIData/PKIResponse builders/parsers) — PKCS#10 only; see #16/#20/#21
-- ✅ CMS SignedData verification and EnvelopedData construction (RFC 5652)
-- 🟡 Multi-CA HA failover — HaManager **is** wired (main.rs:328-331) and runs when `[ha].enabled`; failover strategies, circuit breaker, and the health loop are exercised by `tests/ha_failover.rs`/`tests/multi_ca_ha.rs`. Residual gaps (#8): `QueueAndRetry` unreachable (`Reject` hardcoded), and the commented `[ha]` block in `kipuka.toml.example` omits `probe_timeout_secs` and the `endpoints` map; the HA-*disabled* `/admin/health` count that used to falsely report "healthy" is now fixed (merged: 7568d75, PR #31 / MR !6)
-- ✅ PKCS#11 HSM integration for CA key protection (generic PKCS#11; vendors are library-path mappings, no FIPS-mode enforcement — #14)
-- ✅ Dogtag PKI integration (CA enrollment, KRA key generation, CMC passthrough)
-- ✅ mTLS and GSSAPI/Kerberos authentication; ⛔ OTP authentication — `OtpStore::placeholder()` wired instead of the real store; non-functional (#6)
-- 🟡 Revocation/security: OCSP checking ✅; CRL fallback only on mTLS re-enroll path (#19); OCSP stapling built but not wired into TLS (#12); ✅ CSR self-signature/PoP **is** enforced at the `ca::issue::issue_certificate` chokepoint (RFC 7030 §4.2), so every direct-signing path inherits it; a failed PoP now returns 400 and is audited as enroll.reject (tracked by #5, now closed; see tests/csr_pop.rs)
-- ⛔ CoAP transport (RFC 7252/9148/9483): EST-coaps enrollment works over **plaintext** CoAP; DTLS not implemented (#9); serverkeygen over CoAP returns error (#18)
 - ✅ /serverkeygen — generates a real server-side key pair and returns it with the issued
   certificate as `multipart/mixed` (RFC 7030 §4.4). Three backends: Dogtag CA SSKG profile
   with KRA archival, local software, and local HSM (`[hsm].serverkeygen`, keys generated in
@@ -63,10 +57,10 @@ numbers the same issues **+4** (GitHub #5 = GitLab #9) — never copy a GitLab n
   `/cms/serverkeygen` is exercised by `tests/serverkeygen_protocol_response.rs`. The ⛔
   claim (#10) was stale.
 - 🟡 CMP protocol (RFC 4210) — general-message (genm) returns empty GenRepContent; request/response ASN.1 partial (#15)
-- ⛔ STAR certificates (RFC 8739) — fully implemented but StarManager/renewal task never started; routes return 503 (#7)
+- 🟡 STAR certificates (RFC 8739) — the runtime wiring **has** landed: `StarManager` is built (`main.rs:319`) and `spawn_renewal_task` started (`main.rs:344`) when `[star].enabled`, and `tests/star_flow.rs` drives issuance/renewal/restart/cancellation through the production router. Routes return 503 only when STAR is disabled in config. Residual gap (#7): `contrib/conformance/kipuka-conformance.toml` still sets `min_lifetime_secs`/`max_lifetime_secs`/`max_renewals`, which are not `StarConfig` fields, so that config fails to parse under `deny_unknown_fields`
 - 🟡 synta-cmc: RFC 5272 CMC (PKIData/PKIResponse builders/parsers) — PKCS#10 only; see #16/#20/#21
 - ✅ CMS SignedData verification and EnvelopedData construction (RFC 5652)
-- 🟡 Multi-CA HA failover — HaManager **is** wired (main.rs:328-331) and runs when `[ha].enabled`; failover strategies, circuit breaker, and the health loop are exercised by `tests/ha_failover.rs`/`tests/multi_ca_ha.rs`. Residual gaps (#12): `QueueAndRetry` unreachable (`Reject` hardcoded), no shipped `[ha]` example config; the HA-*disabled* `/admin/health` count that used to falsely report "healthy" is now fixed (merged: 7568d75, PR #31 / MR !6)
+- 🟡 Multi-CA HA failover — HaManager **is** wired (main.rs:328-331) and runs when `[ha].enabled`; failover strategies, circuit breaker, and the health loop are exercised by `tests/ha_failover.rs`/`tests/multi_ca_ha.rs`. Residual gaps (#8): `QueueAndRetry` unreachable (`Reject` hardcoded), and the commented `[ha]` block in `kipuka.toml.example` omits `probe_timeout_secs` and the `endpoints` map; the HA-*disabled* `/admin/health` count that used to falsely report "healthy" is now fixed (merged: 7568d75, PR #31 / MR !6)
 - ✅ PKCS#11 HSM integration for CA key protection, and for subscriber keys when
   `[hsm].serverkeygen` is set (generic PKCS#11; vendors are library-path mappings, no
   FIPS-mode enforcement — #14)
@@ -77,7 +71,7 @@ numbers the same issues **+4** (GitHub #5 = GitLab #9) — never copy a GitLab n
   The `OtpStore::placeholder()` that made this look unimplemented was never read and has
   been removed (#6). Note `kipuka-otp`'s `DbOtpStore`/`OtpGenerator`/`OtpValidator` are
   still unused by the server.
-- 🟡 Revocation/security: OCSP checking ✅; CRL fallback only on mTLS re-enroll path (#19); OCSP stapling built but not wired into TLS (#12); ✅ CSR self-signature/PoP **is** enforced at the `ca::issue::issue_certificate` chokepoint (RFC 7030 §4.2), so every direct-signing path inherits it; a failed PoP now returns 400 and is audited as enroll.reject (#9 core done; see tests/csr_pop.rs)
+- 🟡 Revocation/security: OCSP checking ✅; CRL fallback only on mTLS re-enroll path (#19); OCSP stapling built but not wired into TLS (#12); ✅ CSR self-signature/PoP **is** enforced at the `ca::issue::issue_certificate` chokepoint (RFC 7030 §4.2), so every direct-signing path inherits it; a failed PoP now returns 400 and is audited as enroll.reject (tracked by #5, now closed; see tests/csr_pop.rs)
 - 🟡 CoAP transport (RFC 7252/9148/9483): EST-coaps enrollment works over **plaintext**
   CoAP; DTLS not implemented (#9). ✅ serverkeygen over CoAP returns the key and certificate
   in an RFC 8710 `multipart/core` container; the part ordering has not been re-checked
@@ -90,20 +84,26 @@ numbers the same issues **+4** (GitHub #5 = GitLab #9) — never copy a GitLab n
 
 ### Not wired / partial today (see tracking issues #5–#22)
 These are advertised elsewhere but do **not** serve traffic in the current build:
-OTP auth (#6), EST-coaps DTLS (#9), CMS-EST routes (#10), /fullcmc (#11), OCSP stapling
-(#12), PQC issuance (#13), server-side keygen (#17 for HTTP, #18 for CoAP), CNSA validation
-(#20), RFC 9688 CMC validation (#21). CoAP audit events are written fire-and-forget rather
-than awaited (#23) and are not yet persisted to the audit trail (#24). STAR is no longer in
-this list — its runtime wiring landed; see the Architecture bullet for the residual #7 gap.
+EST-coaps DTLS (#9), OCSP stapling (#12), PQC issuance (#13), CNSA validation (#20), RFC 9688
+CMC validation (#21), CRMF in CMC (#16). CoAP audit events are written fire-and-forget rather
+than awaited (#23) and are not yet persisted to the audit trail (#24).
+
+Resolved since that audit, verified against this tree: server-side key generation (#17),
+CMS-EST routes (#10), OTP authentication (#6), serverkeygen over CoAP (#18), `/fullcmc` route
+registration (#11 — registered and gated by `[est].fullcmc`, false by default; the CRMF half
+is #16), HSM-backed subscriber key generation (#14 in part — implemented, PKCS#11 calls
+unverified by CI), and STAR runtime wiring (#7 in part — wired; the conformance config is the
+residual). None of these issues has been closed on GitHub yet.
 
 ## Compliance
 
 Legend: ✅ working · 🟡 partial · ⛔ not wired at runtime (see #5–#22).
 
 ### Core Protocol RFCs
-- ✅ RFC 7030 (EST — Enrollment over Secure Transport) — /cacerts, /simpleenroll, /simplereenroll, /csrattrs; ⛔ /fullcmc (#11), 🟡 /serverkeygen (#17)
+- ✅ RFC 7030 (EST — Enrollment over Secure Transport) — /cacerts, /simpleenroll,
+  /simplereenroll, /csrattrs, /serverkeygen (opt-in); 🟡 /fullcmc — registered, no CRMF (#16)
 - ✅ RFC 8951 (EST clarifications)
-- ⛔ RFC 8295 (CMS-EST — EST with CMS) — routes disabled (#10)
+- ✅ RFC 8295 (CMS-EST — EST with CMS) — routes live; responses wrapped in EnvelopedData
 - 🟡 RFC 4210 (CMP — Certificate Management Protocol) — genm empty, ASN.1 partial (#15)
 - 🟡 RFC 8739 (STAR — Short-Term Automatic Renewal) — wired at runtime behind `[star].enabled`; shipped conformance config does not parse (#7)
 - 🟡 RFC 5272 (CMC — Certificate Management over CMS) + RFC 6402 (CMC Updates) — PKCS#10 only (#16)
@@ -120,7 +120,8 @@ Legend: ✅ working · 🟡 partial · ⛔ not wired at runtime (see #5–#22).
 ### CoAP/DTLS Transport RFCs
 - ✅ RFC 7252 (CoAP — Constrained Application Protocol) — plaintext only
 - ⛔ RFC 9483 (DTLS as Transport for EST) — DTLS not bound to the CoAP listener (#9)
-- 🟡 RFC 9148 (EST-coaps — EST over CoAP) — enrollment/authz work over plaintext; DTLS missing (#9), serverkeygen missing (#18)
+- 🟡 RFC 9148 (EST-coaps — EST over CoAP) — enrollment, authz and serverkeygen work over
+  plaintext; DTLS missing (#9)
 - ✅ RFC 7959 (CoAP Block-Wise Transfers)
 
 ### Algorithm and Security RFCs
