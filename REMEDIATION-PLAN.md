@@ -447,7 +447,7 @@ Several CNSA constants (`saltLength = 48`, exact keyUsage sets, RSA exponent) co
 verified against spec text. Build the mechanism, mark each constant `[CHECK]` inline, and
 ship with the audit mode as the recommended first deployment.
 
-#### DONE — commits `86602f6` (CNSA 1.0) and `<pending>` (CNSA 2.0)
+#### DONE — commits `86602f6` (CNSA 1.0) and `cdfffef` (CNSA 2.0)
 
 **CNSA 1.0.** `check_cnsa_profile` is called from `issue_verified_request` immediately after
 `check_key_size`, so every direct-signing path and CRMF inherit it. Key-size failures are
