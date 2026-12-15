@@ -464,22 +464,217 @@ fn generate_hsm_key(key_type: &KeyType) -> Result<KeyGenResult, KeyGenError> {
     ))
 }
 
-/// Map a composite ML-DSA key type to the OID sub-arc per
-/// draft-ietf-lamps-pq-composite-sigs-19 (sub-arcs 37-54).
+/// Map a composite ML-DSA key type to its OID sub-arc under the Composite
+/// ML-DSA arc `1.3.6.1.5.5.7.6` (draft-ietf-lamps-pq-composite-sigs,
+/// sub-arcs `.37`–`.54`).
 ///
-/// These sub-arcs are under id-composite-sig (2.16.840.1.114027.80.5.2).
+/// The returned number is passed straight into
+/// [`synta_certificate::BackendPrivateKey::generate_composite_ml_dsa`], so it
+/// selects the algorithm pair that is actually generated — it is not a label.
+/// Every arm below is pinned to the authoritative table in the pinned synta
+/// checkout's `synta-certificate/src/oids.rs` (the `COMPOSITE_MLDSA_ARC` rows),
+/// and to the unit tests at the bottom of this module. Do not change an arm
+/// without re-checking both.
+///
+/// # RSA padding
+///
+/// The draft defines separate sub-arcs for the RSASSA-PSS and
+/// RSASSA-PKCS1-v1_5 variants of each ML-DSA-44/65 RSA composite (`.37`/`.38`,
+/// `.41`/`.42`, `.43`/`.44`), but [`ClassicalSigningAlg`] carries no padding
+/// mode. kipuka settles this deliberately: **an RSA composite always means
+/// RSASSA-PSS**, and the PKCS#1 v1.5 sub-arcs (`.38`, `.42`, `.44`) are left
+/// unmapped and therefore unreachable. PSS is the only padding available
+/// uniformly across levels — the draft defines no PKCS#1 v1.5 variant for the
+/// ML-DSA-87 RSA composites (`.52`, `.53`) at all — and it is what CNSA and
+/// NIAP profiles expect for new issuance. Reaching the PKCS#1 v1.5 arcs would
+/// require a padding variant or field on [`ClassicalSigningAlg`]; that is
+/// intentionally not offered.
+///
+/// # Unmapped combinations
+///
+/// `None` is returned for every pair the draft does not define, so an operator
+/// mis-configuration fails loudly at key generation instead of silently
+/// generating a different algorithm and stamping its OID on everything the CA
+/// signs. The undefined pairs are:
+///
+/// - ML-DSA-44 with RSA-3072, RSA-4096, P-384 or Ed448.
+/// - ML-DSA-65 with RSA-2048 or Ed448.
+/// - ML-DSA-87 with RSA-2048, P-256 or Ed25519.
+///
+/// Three composites in the draft have no [`ClassicalSigningAlg`] variant in
+/// kipuka at all, so they are unreachable by construction rather than by
+/// returning `None`: `MLDSA65-ECDSA-brainpoolP256r1-SHA512` (`.47`),
+/// `MLDSA87-ECDSA-brainpoolP384r1-SHA512` (`.50`) and
+/// `MLDSA87-ECDSA-P521-SHA512` (`.54`).
 pub fn composite_sub_arc(ml_dsa: &MlDsaLevel, classical: &ClassicalSigningAlg) -> Option<u32> {
+    use ClassicalSigningAlg as C;
+    use MlDsaLevel as L;
+
+    // Matched exhaustively, with no `_` arm, so that adding a variant to
+    // either enum is a compile error here rather than a silent `None`.
     match (ml_dsa, classical) {
-        (MlDsaLevel::MlDsa44, ClassicalSigningAlg::Rsa2048) => Some(37),
-        (MlDsaLevel::MlDsa44, ClassicalSigningAlg::EcP256) => Some(38),
-        (MlDsaLevel::MlDsa44, ClassicalSigningAlg::Rsa3072) => Some(39),
-        (MlDsaLevel::MlDsa44, ClassicalSigningAlg::Ed25519) => Some(40),
-        (MlDsaLevel::MlDsa65, ClassicalSigningAlg::Rsa3072) => Some(41),
-        (MlDsaLevel::MlDsa65, ClassicalSigningAlg::EcP384) => Some(42),
-        (MlDsaLevel::MlDsa65, ClassicalSigningAlg::Rsa4096) => Some(43),
-        (MlDsaLevel::MlDsa65, ClassicalSigningAlg::Ed25519) => Some(44),
-        (MlDsaLevel::MlDsa87, ClassicalSigningAlg::EcP384) => Some(45),
-        (MlDsaLevel::MlDsa87, ClassicalSigningAlg::Ed448) => Some(46),
-        _ => None,
+        // ── ML-DSA-44 (sub-arcs .37-.40) ─────────────────────────────────
+        (L::MlDsa44, C::Rsa2048) => Some(37), // MLDSA44-RSA2048-PSS-SHA256
+        (L::MlDsa44, C::Ed25519) => Some(39), // MLDSA44-Ed25519-SHA512
+        (L::MlDsa44, C::EcP256) => Some(40),  // MLDSA44-ECDSA-P256-SHA256
+        (L::MlDsa44, C::Rsa3072 | C::Rsa4096 | C::EcP384 | C::Ed448) => None,
+
+        // ── ML-DSA-65 (sub-arcs .41-.48) ─────────────────────────────────
+        (L::MlDsa65, C::Rsa3072) => Some(41), // MLDSA65-RSA3072-PSS-SHA512
+        (L::MlDsa65, C::Rsa4096) => Some(43), // MLDSA65-RSA4096-PSS-SHA512
+        (L::MlDsa65, C::EcP256) => Some(45),  // MLDSA65-ECDSA-P256-SHA512
+        (L::MlDsa65, C::EcP384) => Some(46),  // MLDSA65-ECDSA-P384-SHA512
+        (L::MlDsa65, C::Ed25519) => Some(48), // MLDSA65-Ed25519-SHA512
+        (L::MlDsa65, C::Rsa2048 | C::Ed448) => None,
+
+        // ── ML-DSA-87 (sub-arcs .49-.54) ─────────────────────────────────
+        (L::MlDsa87, C::EcP384) => Some(49), // MLDSA87-ECDSA-P384-SHA512
+        (L::MlDsa87, C::Ed448) => Some(51),  // MLDSA87-Ed448-SHAKE256
+        (L::MlDsa87, C::Rsa3072) => Some(52), // MLDSA87-RSA3072-PSS-SHA512
+        (L::MlDsa87, C::Rsa4096) => Some(53), // MLDSA87-RSA4096-PSS-SHA512
+        (L::MlDsa87, C::Rsa2048 | C::EcP256 | C::Ed25519) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ClassicalSigningAlg as C, MlDsaLevel as L, composite_sub_arc};
+
+    /// Every `(MlDsaLevel, ClassicalSigningAlg)` pair, with the sub-arc the
+    /// Composite ML-DSA registry assigns it, or `None` where the draft
+    /// defines no such composite.
+    ///
+    /// Pinned against the `COMPOSITE_MLDSA_ARC` table in the pinned synta
+    /// checkout's `synta-certificate/src/oids.rs`. RSA entries name the
+    /// RSASSA-PSS sub-arc: see `composite_sub_arc`'s "RSA padding" note for
+    /// why the PKCS#1 v1.5 arcs (.38, .42, .44) are deliberately unmapped.
+    const EXPECTED: &[(L, C, Option<u32>, &str)] = &[
+        // ML-DSA-44
+        (
+            L::MlDsa44,
+            C::Rsa2048,
+            Some(37),
+            "MLDSA44-RSA2048-PSS-SHA256",
+        ),
+        (L::MlDsa44, C::Rsa3072, None, "no such composite"),
+        (L::MlDsa44, C::Rsa4096, None, "no such composite"),
+        (L::MlDsa44, C::EcP256, Some(40), "MLDSA44-ECDSA-P256-SHA256"),
+        (L::MlDsa44, C::EcP384, None, "no such composite"),
+        (L::MlDsa44, C::Ed25519, Some(39), "MLDSA44-Ed25519-SHA512"),
+        (L::MlDsa44, C::Ed448, None, "no such composite"),
+        // ML-DSA-65
+        (L::MlDsa65, C::Rsa2048, None, "no such composite"),
+        (
+            L::MlDsa65,
+            C::Rsa3072,
+            Some(41),
+            "MLDSA65-RSA3072-PSS-SHA512",
+        ),
+        (
+            L::MlDsa65,
+            C::Rsa4096,
+            Some(43),
+            "MLDSA65-RSA4096-PSS-SHA512",
+        ),
+        (L::MlDsa65, C::EcP256, Some(45), "MLDSA65-ECDSA-P256-SHA512"),
+        (L::MlDsa65, C::EcP384, Some(46), "MLDSA65-ECDSA-P384-SHA512"),
+        (L::MlDsa65, C::Ed25519, Some(48), "MLDSA65-Ed25519-SHA512"),
+        (L::MlDsa65, C::Ed448, None, "no such composite"),
+        // ML-DSA-87
+        (L::MlDsa87, C::Rsa2048, None, "no such composite"),
+        (
+            L::MlDsa87,
+            C::Rsa3072,
+            Some(52),
+            "MLDSA87-RSA3072-PSS-SHA512",
+        ),
+        (
+            L::MlDsa87,
+            C::Rsa4096,
+            Some(53),
+            "MLDSA87-RSA4096-PSS-SHA512",
+        ),
+        (L::MlDsa87, C::EcP256, None, "no such composite"),
+        (L::MlDsa87, C::EcP384, Some(49), "MLDSA87-ECDSA-P384-SHA512"),
+        (L::MlDsa87, C::Ed25519, None, "no such composite"),
+        (L::MlDsa87, C::Ed448, Some(51), "MLDSA87-Ed448-SHAKE256"),
+    ];
+
+    /// The whole 3x7 matrix, pinned pair-by-pair.
+    ///
+    /// The sub-arc is fed directly to
+    /// `BackendPrivateKey::generate_composite_ml_dsa`, so a wrong number here
+    /// means the CA generates and advertises a different algorithm than the
+    /// operator configured, with no error anywhere.
+    #[test]
+    fn sub_arc_matches_registry_for_every_pair() {
+        for (ml_dsa, classical, expected, note) in EXPECTED {
+            assert_eq!(
+                composite_sub_arc(ml_dsa, classical),
+                *expected,
+                "{ml_dsa}+{classical} should map to {expected:?} ({note})"
+            );
+        }
+    }
+
+    /// Guards the exhaustive match: the table above must cover every
+    /// combination of the two enums, so a new variant fails the test suite as
+    /// well as the compile.
+    #[test]
+    fn expected_table_covers_the_whole_matrix() {
+        const LEVELS: usize = 3; // ML-DSA-44 / -65 / -87
+        const CLASSICAL: usize = 7; // RSA 2048/3072/4096, P-256, P-384, Ed25519, Ed448
+        assert_eq!(EXPECTED.len(), LEVELS * CLASSICAL);
+    }
+
+    /// ML-DSA-44 + RSA-3072 has no composite OID in the draft. It previously
+    /// returned `Some(39)`, which is `MLDSA44-Ed25519-SHA512` — a CA
+    /// configured for RSA-3072 would have generated an Ed25519 composite.
+    #[test]
+    fn ml_dsa_44_rsa_3072_is_undefined() {
+        assert_eq!(composite_sub_arc(&L::MlDsa44, &C::Rsa3072), None);
+    }
+
+    /// The PKCS#1 v1.5 sub-arcs are deliberately unreachable: no
+    /// `ClassicalSigningAlg` pair resolves to .38, .42 or .44.
+    #[test]
+    fn pkcs1_v15_sub_arcs_are_unmapped() {
+        for (ml_dsa, classical, expected, _) in EXPECTED {
+            assert!(
+                !matches!(expected, Some(38 | 42 | 44)),
+                "{ml_dsa}+{classical} maps to a PKCS#1 v1.5 sub-arc; \
+                 composite_sub_arc documents RSA composites as PSS-only"
+            );
+        }
+    }
+
+    /// Every mapped sub-arc lies inside the Composite ML-DSA range and no two
+    /// configured pairs collide on the same arc.
+    #[test]
+    fn mapped_sub_arcs_are_in_range_and_unique() {
+        let mut seen: Vec<u32> = Vec::new();
+        for (ml_dsa, classical, expected, _) in EXPECTED {
+            if let Some(arc) = expected {
+                assert!(
+                    (37..=54).contains(arc),
+                    "{ml_dsa}+{classical} maps to .{arc}, outside the .37-.54 range"
+                );
+                assert!(
+                    !seen.contains(arc),
+                    "{ml_dsa}+{classical} reuses sub-arc .{arc}"
+                );
+                seen.push(*arc);
+            }
+        }
+    }
+
+    /// The composites kipuka ships in `KeyGenConfig::default()` must all
+    /// resolve, or the default configuration is unusable once PQC issuance is
+    /// wired up.
+    #[test]
+    fn default_config_composites_resolve() {
+        assert_eq!(composite_sub_arc(&L::MlDsa44, &C::EcP256), Some(40));
+        assert_eq!(composite_sub_arc(&L::MlDsa65, &C::EcP384), Some(46));
+        assert_eq!(composite_sub_arc(&L::MlDsa87, &C::EcP384), Some(49));
     }
 }
