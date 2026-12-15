@@ -581,8 +581,9 @@ ca_id = "nonexistent"
         // `[db].url`, `[[ca]].cert`, `[audit].file`, `[audit].events`,
         // `[admin].auth` and `[admin].bearer_token_env`, none of which exist,
         // plus `[otp].hash_algorithm = "argon2id"` for a hash kipuka does not
-        // implement. It has never been able to start. Remove this exception
-        // when the file is rewritten against the real schema.
+        // implement. It has never been able to start. Tracked by issue #51;
+        // remove this exception when the file is rewritten against the real
+        // schema.
         const KNOWN_BROKEN: &[&str] = &["kipuka-freeipa.toml"];
 
         let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/contrib"));
