@@ -18,21 +18,34 @@
 # its deployment steps have to be steered around, each by a supported
 # configuration flag or by doing systemd's job ourselves:
 #
-#   a. pki_systemd_service_create = False
+#   a. pki_systemd_service_create = False, in the [Tomcat] section
 #      Skips the unit file, the drop-in overrides and the
-#      `systemctl daemon-reload` in instance_layout.py, plus the final
-#      `instance.start()` in the configuration scriptlet.  Both are
-#      wrapped in `if config.str2bool(mdict['pki_systemd_service_create'])`,
-#      so turning it off removes every systemctl call on those paths.
+#      `systemctl daemon-reload` in instance_layout.py, which are wrapped
+#      in `if config.str2bool(mdict['pki_systemd_service_create'])`.
 #
-#   b. pki_{cert,request,key}_id_generator = random
+#      It is set under [Tomcat] because that is where default.cfg sets
+#      it.  pkispawn merges default.cfg and this file into one
+#      ConfigParser, then flattens it in flatten_master_dict():
+#
+#          mdict.update(dict(main_config.items('DEFAULT')))
+#          mdict.update(dict(main_config.items('Tomcat')))
+#          mdict.update(dict(main_config.items(subsystem_type)))
+#
+#      Setting it under [DEFAULT] also ends up False, because the
+#      subsystem step's items() carries DEFAULT values as fallbacks and
+#      default.cfg's [CA]/[KRA] do not set this key -- but only after the
+#      [Tomcat] step has flipped it to True in between.  Setting it in
+#      [Tomcat] overrides default.cfg's value directly instead of
+#      depending on that fallback order.
+#
+#   b. pki_{cert,request,key}_id_generator = random, per subsystem section
 #      The configuration scriptlet starts the server mid-install when a
 #      subsystem uses the *legacy* ID generator, to hand out serial number
-#      ranges over HTTP.  That `instance.start()` is NOT behind the flag in
-#      (a), so legacy generators would reach systemctl anyway.  Random IDs
-#      need no range allocation and no running server.  (Upstream now
-#      defaults to random; the packaged default.cfg may not, so these are
-#      set explicitly.)
+#      ranges over HTTP, and that `instance.start()` is not behind the
+#      flag in (a).  Random IDs need no range allocation and no running
+#      server.  Dogtag 11.6 and 11.7 already default these to random, in
+#      [CA] and [KRA]; they are repeated in the matching sections here so
+#      the guarantee does not depend on a distribution's default.
 #
 #   c. Start the instance ourselves before the KRA.
 #      The KRA is the second subsystem in the instance, so it takes the
@@ -103,6 +116,12 @@ stop_server_bg() {
 
 mkdir -p "${SHARED_DIR}"
 
+# Print the entrypoint's own fingerprint.  podman reuses an existing
+# image unless --build is passed, so a fix to this file can sit in the
+# repository while the container keeps running the previous copy; that
+# is invisible in the log without a marker like this one.
+log "entrypoint $(sha256sum "$0" 2>/dev/null | cut -c1-12), pki $(pkispawn --version 2>/dev/null | head -1)"
+
 # ── 1. Directory server ────────────────────────────────────────────────
 # The CA and KRA use separate suffixes under one instance, matching
 # contrib/beaker/pkispawn-{ca,kra}.cfg.  dscreate only needs the instance
@@ -155,20 +174,28 @@ ldapsearch -x -H "ldap://localhost:${DS_PORT}" -s base -b "" vendorName \
 
 # ── 2. CA subsystem ────────────────────────────────────────────────────
 if [ ! -d "/var/lib/pki/${PKI_INSTANCE}/ca" ]; then
+    # A pkispawn that failed part-way leaves the instance behind without
+    # the CA subsystem.  The next run then logs "Reusing ..." for every
+    # file it would have created and carries on over the wreckage, which
+    # buries the original failure.  Clear the remains first.  Safe here:
+    # reaching this branch means the CA subsystem was never completed,
+    # and this is a throwaway test CA on a named volume.
+    if [ -d "/var/lib/pki/${PKI_INSTANCE}" ]; then
+        log "Clearing a partially installed instance from an earlier run"
+        pkidestroy -s CA -i "${PKI_INSTANCE}" --force --remove-logs \
+            >/dev/null 2>&1 || true
+        rm -rf "/var/lib/pki/${PKI_INSTANCE}" \
+               "/etc/sysconfig/pki/tomcat/${PKI_INSTANCE}" \
+               "/etc/sysconfig/${PKI_INSTANCE}" \
+               "/var/log/pki/${PKI_INSTANCE}"
+    fi
+
     log "Installing CA subsystem (pkispawn)"
     cat > /tmp/ca.cfg <<EOF
 [DEFAULT]
 pki_instance_name = ${PKI_INSTANCE}
 pki_https_port = ${HTTPS_PORT}
 pki_http_port = ${HTTP_PORT}
-
-# No systemd in a container: skips the unit file and daemon-reload.
-pki_systemd_service_create = False
-
-# Random IDs need no serial-range allocation, so the installer never
-# starts the server to hand ranges out over HTTP.  See (b) in the header.
-pki_cert_id_generator = random
-pki_request_id_generator = random
 
 pki_admin_password = ${ADMIN_PW}
 pki_client_database_password = ${CLIENT_PW}
@@ -184,7 +211,18 @@ pki_ds_remove_data = True
 
 pki_security_domain_name = ${SECURITY_DOMAIN}
 
+[Tomcat]
+# No systemd in a container: skips the unit file and daemon-reload.
+# This MUST live in [Tomcat], not [DEFAULT] -- see (a) in the header.
+pki_systemd_service_create = False
+
 [CA]
+# Random IDs need no serial-range allocation, so the installer never
+# starts the server to hand ranges out over HTTP.  See (b) in the header.
+# These belong in [CA] for the same precedence reason as above.
+pki_cert_id_generator = random
+pki_request_id_generator = random
+
 pki_admin_nickname = PKI CA Administrator
 pki_import_admin_cert = False
 
@@ -225,11 +263,6 @@ pki_instance_name = ${PKI_INSTANCE}
 pki_https_port = ${HTTPS_PORT}
 pki_http_port = ${HTTP_PORT}
 
-pki_systemd_service_create = False
-
-pki_key_id_generator = random
-pki_request_id_generator = random
-
 pki_admin_password = ${ADMIN_PW}
 pki_client_database_password = ${CLIENT_PW}
 pki_client_pkcs12_password = ${CLIENT_PW}
@@ -246,7 +279,13 @@ pki_security_domain_hostname = localhost
 pki_security_domain_https_port = ${HTTPS_PORT}
 pki_security_domain_password = ${ADMIN_PW}
 
+[Tomcat]
+pki_systemd_service_create = False
+
 [KRA]
+pki_key_id_generator = random
+pki_request_id_generator = random
+
 pki_admin_cert_file = /root/.dogtag/${PKI_INSTANCE}/ca_admin.cert
 pki_admin_nickname = PKI KRA Administrator
 pki_import_admin_cert = True

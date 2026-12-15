@@ -41,7 +41,7 @@ services:
     build:
       context: ./contrib/dogtag
       dockerfile: Containerfile
-    image: localhost/kipuka-dogtag:dev
+    image: localhost/dogtag-ca:dev
     container_name: kipuka-dogtag-ca
     profiles: [dogtag]
     hostname: dogtag-ca
