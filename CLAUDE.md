@@ -53,7 +53,13 @@ described working code as absent.
 - ✅ CMS-EST endpoints (RFC 8295) /cms/* — the router nest is live at `routes/est.rs`;
   `/cms/serverkeygen` is exercised by `tests/serverkeygen_protocol_response.rs`. The ⛔
   claim (#10) was stale.
-- 🟡 CMP protocol (RFC 4210) — general-message (genm) returns empty GenRepContent; request/response ASN.1 partial (#15)
+- 🟡 CMP protocol (RFC 4210) — ✅ general-message (genm) answers `id-it-caCerts` (RFC 9480
+  §2.1, the chain `/cacerts` serves, byte-identical) and a minimal
+  `id-it-certReqTemplate` (§2.4, issuer only, no publicKey), and reports anything else in
+  an `id-it-unsupportedOIDs` entry (RFC 4210 §5.3.19.4) rather than dropping it; an empty
+  GenMsgContent is answered with every supported type. The `id-it-*` constants are
+  transcribed locally (synta generates none) and pinned by `id_it_oids_match_the_registry`.
+  Covered by `tests/cmp_genm.rs`. Request/response ASN.1 elsewhere remains partial (#15)
 - ⛔ STAR certificates (RFC 8739) — fully implemented but StarManager/renewal task never started; routes return 503 (#7)
 - 🟡 synta-cmc: RFC 5272 CMC (PKIData/PKIResponse builders/parsers) — PKCS#10 only; see #16/#20/#21
 - ✅ CMS SignedData verification and EnvelopedData construction (RFC 5652)
@@ -97,7 +103,7 @@ Legend: ✅ working · 🟡 partial · ⛔ not wired at runtime (see #9–#26).
   /simplereenroll, /csrattrs, /serverkeygen (opt-in); 🟡 /fullcmc — registered, no CRMF (#16)
 - ✅ RFC 8951 (EST clarifications)
 - ✅ RFC 8295 (CMS-EST — EST with CMS) — routes live; responses wrapped in EnvelopedData
-- 🟡 RFC 4210 (CMP — Certificate Management Protocol) — genm empty, ASN.1 partial (#15)
+- 🟡 RFC 4210 (CMP — Certificate Management Protocol) — genm answers caCerts, certReqTemplate and unsupportedOIDs; other ASN.1 partial (#15)
 - ⛔ RFC 8739 (STAR — Short-Term Automatic Renewal) — not wired at runtime (#7)
 - 🟡 RFC 5272 (CMC — Certificate Management over CMS) + RFC 6402 (CMC Updates) — PKCS#10 only (#16)
 - RFC 5273 (CMC Transport Protocols)

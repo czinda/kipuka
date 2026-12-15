@@ -1452,12 +1452,143 @@ fn compute_pbm_hmac(
     }
 }
 
-/// Process a CMP general message (genm).
+/// CMP general-message information types, from the `id-it` arc.
 ///
-/// Parses the `GenMsgContent` (SEQUENCE OF InfoTypeAndValue) and returns
-/// appropriate information.  Currently supports returning CA certificates.
+/// synta generates no `id-it-*` constants from `asn1/CMP.asn1`, so these are
+/// transcribed here. A transposed arc would produce a well-formed response
+/// that answers a different question, which is the kind of mistake that does
+/// not announce itself, so each constant carries its definition and is pinned
+/// by `id_it_oids_match_the_registry` below.
+mod id_it {
+    /// `id-it OBJECT IDENTIFIER ::= { id-pkix 4 }` — RFC 4210 Appendix F.
+    pub const ARC: &[u32] = &[1, 3, 6, 1, 5, 5, 7, 4];
+
+    /// `id-it-unsupportedOIDs ::= { id-it 7 }` — RFC 4210 §5.3.19.4.
+    ///
+    /// Value: `SEQUENCE SIZE (1..MAX) OF OBJECT IDENTIFIER`. The response a
+    /// server gives for info types it does not implement, rather than
+    /// omitting them and leaving the client to guess.
+    pub const UNSUPPORTED_OIDS: &[u32] = &[1, 3, 6, 1, 5, 5, 7, 4, 7];
+
+    /// `id-it-caCerts ::= { id-it 17 }` — RFC 9480 §2.1.
+    ///
+    /// Value: `SEQUENCE SIZE (1..MAX) OF CMPCertificate`.
+    pub const CA_CERTS: &[u32] = &[1, 3, 6, 1, 5, 5, 7, 4, 17];
+
+    /// `id-it-certReqTemplate ::= { id-it 19 }` — RFC 9480 §2.4.
+    ///
+    /// Value: `CertReqTemplateValue ::= SEQUENCE { certTemplate CertTemplate,
+    /// keySpec Attributes OPTIONAL }`.
+    pub const CERT_REQ_TEMPLATE: &[u32] = &[1, 3, 6, 1, 5, 5, 7, 4, 19];
+}
+
+/// Encode a `Vec` of DER values as a SEQUENCE OF, members written verbatim.
+///
+/// Certificates must be transmitted byte-identical — decoding and re-encoding
+/// one can perturb its encoding and invalidate the signature over it — so the
+/// members go in as captured TLV rather than through a typed round trip.
+fn encode_sequence_of_raw(members: &[&[u8]]) -> Result<Vec<u8>, KipukaError> {
+    let raw: Vec<synta::RawDer<'_>> = members.iter().map(|m| synta::RawDer(m)).collect();
+    let mut encoder = synta::Encoder::new(synta::Encoding::Der);
+    synta::Encode::encode(&raw, &mut encoder)
+        .map_err(|e| KipukaError::Internal(format!("failed to encode SEQUENCE OF: {e}")))?;
+    encoder
+        .finish()
+        .map_err(|e| KipukaError::Internal(format!("failed to finalize SEQUENCE OF: {e}")))
+}
+
+/// Build the `id-it-caCerts` value: the CA chain as `SEQUENCE OF CMPCertificate`.
+///
+/// Uses the same chain `/cacerts` serves, including its fallback to the CA
+/// certificate alone when no chain is configured, so the two endpoints cannot
+/// disagree about what this CA's chain is.
+fn ca_certs_value(ca: &crate::state::CaState) -> Result<Vec<u8>, KipukaError> {
+    let chain: &[Vec<u8>] = if !ca.cert_chain.is_empty() {
+        &ca.cert_chain
+    } else {
+        std::slice::from_ref(&ca.cert_der)
+    };
+    let members: Vec<&[u8]> = chain.iter().map(Vec::as_slice).collect();
+    encode_sequence_of_raw(&members)
+}
+
+/// Build the `id-it-certReqTemplate` value.
+///
+/// The template carries the issuer name only: it tells a client which CA will
+/// sign, which is the part a client cannot derive for itself, and nothing it
+/// would have to guess at. RFC 9480 §2.4 forbids `publicKey` in this template
+/// (a key specification belongs in `keySpec`) along with `serialNumber`,
+/// `signingAlg`, `issuerUID` and `subjectUID`; all are left `None` here.
+///
+/// `keySpec` is OPTIONAL and omitted, so the value is a SEQUENCE holding just
+/// the template — which is byte-identical to a one-element SEQUENCE OF.
+fn cert_req_template_value(ca: &crate::state::CaState) -> Result<Vec<u8>, KipukaError> {
+    use synta_certificate::crmf_types::CertTemplate;
+
+    let cert = synta_certificate::Certificate::from_der(&ca.cert_der).map_err(|e| {
+        KipukaError::Internal(format!("CA certificate is not parseable as X.509: {e}"))
+    })?;
+
+    let template = CertTemplate {
+        version: None,
+        serial_number: None,
+        signing_alg: None,
+        // The CA's own subject is the issuer of what it signs. This is parsed
+        // and re-encoded rather than copied verbatim, because `CertTemplate`
+        // holds a typed `Name`. Nothing verifies a signature over this
+        // template, so a difference in string encoding would be cosmetic, but
+        // it is a reason not to treat the template's issuer as byte-comparable
+        // with the issuer field of an issued certificate.
+        issuer: Some(
+            synta_certificate::Name::from_der(cert.tbs_certificate.subject.as_bytes()).map_err(
+                |e| KipukaError::Internal(format!("CA subject is not a parseable Name: {e}")),
+            )?,
+        ),
+        validity: None,
+        subject: None,
+        public_key: None,
+        issuer_uid: None,
+        subject_uid: None,
+        extensions: None,
+    };
+
+    let mut encoder = synta::Encoder::new(synta::Encoding::Der);
+    synta::Encode::encode(&template, &mut encoder)
+        .map_err(|e| KipukaError::Internal(format!("failed to encode CertTemplate: {e}")))?;
+    let template_der = encoder
+        .finish()
+        .map_err(|e| KipukaError::Internal(format!("failed to finalize CertTemplate: {e}")))?;
+
+    encode_sequence_of_raw(&[&template_der])
+}
+
+/// Build the `id-it-unsupportedOIDs` value from the OIDs we could not answer.
+fn unsupported_oids_value(oids: &[synta::ObjectIdentifier]) -> Result<Vec<u8>, KipukaError> {
+    let mut encoder = synta::Encoder::new(synta::Encoding::Der);
+    synta::Encode::encode(&oids.to_vec(), &mut encoder).map_err(|e| {
+        KipukaError::Internal(format!("failed to encode unsupportedOIDs value: {e}"))
+    })?;
+    encoder.finish().map_err(|e| {
+        KipukaError::Internal(format!("failed to finalize unsupportedOIDs value: {e}"))
+    })
+}
+
+/// Process a CMP general message (genm), returning the `GenRepContent` DER.
+///
+/// Answers the info types that are derivable from `CaState` as it stands:
+/// [`id_it::CA_CERTS`] and [`id_it::CERT_REQ_TEMPLATE`]. Anything else is
+/// reported back in a single [`id_it::UNSUPPORTED_OIDS`] entry (RFC 4210
+/// §5.3.19.4) rather than dropped, so a client can tell "not supported" from
+/// "not understood".
+///
+/// An empty `GenMsgContent` is a request for everything the server can provide
+/// (RFC 4210 §5.3.19), so it is answered with every supported type.
+///
+/// This used to return an empty `GenRepContent` for every request, whatever
+/// was asked — syntactically valid, but indistinguishable from a server that
+/// supports nothing.
 fn process_general_message(
-    _state: &Arc<AppState>,
+    state: &Arc<AppState>,
     cmp_req: &CmpRequest,
 ) -> Result<Vec<u8>, KipukaError> {
     use synta_certificate::cmp_types::InfoTypeAndValue;
@@ -1473,24 +1604,84 @@ fn process_general_message(
             })?
     };
 
-    // Build GenRepContent (SEQUENCE OF InfoTypeAndValue) response.
-    //
-    // For now, return an empty GenRepContent.  Known OIDs that could be
-    // supported:
-    //   - id-it-caCerts (1.3.6.1.5.5.7.4.17): return CA certificate chain
-    //   - id-it-rootCaKeyUpdate (1.3.6.1.5.5.7.4.18): CA key rollover info
-    //   - id-it-certReqTemplate (1.3.6.1.5.5.7.4.19): certificate template
-    //
-    // Log the requested OIDs so we can add support incrementally.
-    for itv in &gen_msg {
-        tracing::debug!(
-            oid = %itv.info_type,
-            "CMP genm: client requested info type"
-        );
+    // CMP has no label, so genm answers for the same CA the enrollment path
+    // selects.
+    let ca_id = state
+        .config
+        .cas
+        .first()
+        .map(|c| c.id.as_str())
+        .unwrap_or("default");
+    let ca = state
+        .get_ca(ca_id)
+        .ok_or_else(|| KipukaError::Internal(format!("CA not found for id={ca_id}")))?;
+
+    // An empty request means "everything you have"; otherwise answer what was
+    // asked and report the rest as unsupported.
+    let requested: Vec<&[u32]> = if gen_msg.is_empty() {
+        vec![id_it::CA_CERTS, id_it::CERT_REQ_TEMPLATE]
+    } else {
+        gen_msg
+            .iter()
+            .map(|itv| itv.info_type.components())
+            .collect()
+    };
+
+    let mut unsupported: Vec<synta::ObjectIdentifier> = Vec::new();
+    // The encoded values must outlive the `RawDer`s that borrow them.
+    let mut values: Vec<(&[u32], Vec<u8>)> = Vec::new();
+    for oid in requested {
+        if oid == id_it::CA_CERTS {
+            values.push((id_it::CA_CERTS, ca_certs_value(ca)?));
+        } else if oid == id_it::CERT_REQ_TEMPLATE {
+            values.push((id_it::CERT_REQ_TEMPLATE, cert_req_template_value(ca)?));
+        } else {
+            let unknown = synta::ObjectIdentifier::new(oid)
+                .map_err(|e| KipukaError::BadRequest(format!("unparseable info type OID: {e}")))?;
+            // An OID outside the id-it arc is not an info type at all, which is
+            // worth telling apart from one this server simply does not answer.
+            // Both are reported the same way — RFC 4210 offers no other
+            // response — but only one suggests a confused client.
+            if oid.starts_with(id_it::ARC) && oid.len() == id_it::ARC.len() + 1 {
+                tracing::debug!(oid = %unknown, "CMP genm: unsupported info type requested");
+            } else {
+                tracing::warn!(
+                    oid = %unknown,
+                    "CMP genm: requested OID is not under the id-it arc"
+                );
+            }
+            unsupported.push(unknown);
+        }
     }
 
-    // Return an empty SEQUENCE as the GenRepContent.
-    let gen_rep: Vec<InfoTypeAndValue<'_>> = Vec::new();
+    let unsupported_der = if unsupported.is_empty() {
+        None
+    } else {
+        Some(unsupported_oids_value(&unsupported)?)
+    };
+
+    let mut gen_rep: Vec<InfoTypeAndValue<'_>> = Vec::new();
+    for (oid, der) in &values {
+        gen_rep.push(InfoTypeAndValue {
+            info_type: synta::ObjectIdentifier::new(oid)
+                .map_err(|e| KipukaError::Internal(format!("bad id-it constant: {e}")))?,
+            info_value: Some(synta::RawDer(der)),
+        });
+    }
+    if let Some(der) = &unsupported_der {
+        gen_rep.push(InfoTypeAndValue {
+            info_type: synta::ObjectIdentifier::new(id_it::UNSUPPORTED_OIDS)
+                .map_err(|e| KipukaError::Internal(format!("bad id-it constant: {e}")))?,
+            info_value: Some(synta::RawDer(der)),
+        });
+    }
+
+    tracing::info!(
+        answered = values.len(),
+        unsupported = unsupported.len(),
+        "CMP genm: built GenRepContent"
+    );
+
     let mut encoder = synta::Encoder::new(synta::Encoding::Der);
     synta::Encode::encode(&gen_rep, &mut encoder)
         .map_err(|e| KipukaError::Internal(format!("failed to encode CMP GenRepContent: {e}")))?;
@@ -2014,5 +2205,99 @@ mod tests {
 
         // HMAC-SHA-512 produces 64 bytes.
         assert_eq!(mac.len(), 64);
+    }
+}
+
+#[cfg(test)]
+mod genm_tests {
+    use super::*;
+
+    /// Each transcribed `id-it` constant must be the OID its doc comment
+    /// claims, in the arc it claims.
+    ///
+    /// synta generates none of these, so nothing else checks them. A
+    /// transposed arc yields a well-formed `GenRepContent` answering a
+    /// different question, which no amount of round-tripping would reveal.
+    #[test]
+    fn id_it_oids_match_the_registry() {
+        // (constant, dotted form, defining document)
+        const REGISTRY: &[(&[u32], &str, &str)] = &[
+            (id_it::ARC, "1.3.6.1.5.5.7.4", "RFC 4210 Appendix F (id-it)"),
+            (
+                id_it::UNSUPPORTED_OIDS,
+                "1.3.6.1.5.5.7.4.7",
+                "RFC 4210 §5.3.19.4 (id-it-unsupportedOIDs)",
+            ),
+            (
+                id_it::CA_CERTS,
+                "1.3.6.1.5.5.7.4.17",
+                "RFC 9480 §2.1 (id-it-caCerts)",
+            ),
+            (
+                id_it::CERT_REQ_TEMPLATE,
+                "1.3.6.1.5.5.7.4.19",
+                "RFC 9480 §2.4 (id-it-certReqTemplate)",
+            ),
+        ];
+
+        for (components, dotted, source) in REGISTRY {
+            let oid = synta::ObjectIdentifier::new(components)
+                .unwrap_or_else(|e| panic!("{source}: constant is not a valid OID: {e}"));
+            assert_eq!(
+                oid.to_string(),
+                *dotted,
+                "{source}: constant encodes to the wrong OID"
+            );
+            // Every info type sits directly under id-it.
+            if *components != id_it::ARC {
+                assert_eq!(
+                    &components[..id_it::ARC.len()],
+                    id_it::ARC,
+                    "{source}: constant is not under the id-it arc"
+                );
+                assert_eq!(
+                    components.len(),
+                    id_it::ARC.len() + 1,
+                    "{source}: constant is not a direct child of id-it"
+                );
+            }
+        }
+    }
+
+    /// The constants must be distinct — a copy-paste between two of them
+    /// would otherwise answer one question under another's name.
+    #[test]
+    fn id_it_constants_are_distinct() {
+        let all = [
+            id_it::UNSUPPORTED_OIDS,
+            id_it::CA_CERTS,
+            id_it::CERT_REQ_TEMPLATE,
+        ];
+        for (i, a) in all.iter().enumerate() {
+            for b in &all[i + 1..] {
+                assert_ne!(a, b, "two id-it constants have the same value");
+            }
+        }
+    }
+
+    #[test]
+    fn sequence_of_raw_wraps_members_verbatim() {
+        // Two trivial DER values: NULL and a one-byte INTEGER.
+        let a: &[u8] = &[0x05, 0x00];
+        let b: &[u8] = &[0x02, 0x01, 0x07];
+        let der = encode_sequence_of_raw(&[a, b]).expect("encode");
+        assert_eq!(
+            der,
+            vec![0x30, 0x05, 0x05, 0x00, 0x02, 0x01, 0x07],
+            "members must appear byte-for-byte inside one SEQUENCE"
+        );
+    }
+
+    #[test]
+    fn unsupported_oids_value_is_a_sequence_of_oids() {
+        let oid = synta::ObjectIdentifier::new(&[1, 2, 3]).expect("test OID");
+        let der = unsupported_oids_value(std::slice::from_ref(&oid)).expect("encode");
+        // SEQUENCE { OID 1.2.3 } — 1.2.3 encodes as 0x2a 0x03.
+        assert_eq!(der, vec![0x30, 0x04, 0x06, 0x02, 0x2a, 0x03]);
     }
 }
