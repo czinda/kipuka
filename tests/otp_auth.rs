@@ -107,7 +107,15 @@ async fn use_count(server: &common::TestServer, entity_id: &str) -> i64 {
 #[tokio::test]
 async fn valid_otp_authenticates_and_is_consumed() {
     let server = otp_server().await;
-    provision_otp(&server, "device-1", "s3cret-token-value", &far_future(), 1, false).await;
+    provision_otp(
+        &server,
+        "device-1",
+        "s3cret-token-value",
+        &far_future(),
+        1,
+        false,
+    )
+    .await;
 
     let result = authenticate(&server, "device-1", "s3cret-token-value")
         .await
@@ -126,7 +134,15 @@ async fn valid_otp_authenticates_and_is_consumed() {
 #[tokio::test]
 async fn single_use_otp_is_rejected_on_reuse() {
     let server = otp_server().await;
-    provision_otp(&server, "device-2", "one-shot-token", &far_future(), 1, false).await;
+    provision_otp(
+        &server,
+        "device-2",
+        "one-shot-token",
+        &far_future(),
+        1,
+        false,
+    )
+    .await;
 
     assert!(
         authenticate(&server, "device-2", "one-shot-token")
@@ -188,7 +204,15 @@ async fn revoked_otp_is_rejected() {
 #[tokio::test]
 async fn wrong_token_is_rejected_and_plaintext_is_never_stored() {
     let server = otp_server().await;
-    provision_otp(&server, "device-5", "correct-token", &far_future(), 1, false).await;
+    provision_otp(
+        &server,
+        "device-5",
+        "correct-token",
+        &far_future(),
+        1,
+        false,
+    )
+    .await;
 
     assert!(
         authenticate(&server, "device-5", "wrong-token")

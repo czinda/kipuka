@@ -148,7 +148,6 @@ impl TestServer {
             .default_ca_id("default".to_string())
             .audit(audit);
 
-
         let app_state = builder.build();
         let state = Arc::new(app_state);
 

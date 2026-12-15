@@ -31,7 +31,6 @@ pub enum KeyGenError {
     /// HSM key generation failed.
     #[error("HSM key generation failed: {0}")]
     HsmError(String),
-
 }
 
 /// Supported key types for server-side generation.

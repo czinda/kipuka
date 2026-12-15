@@ -169,20 +169,12 @@ async fn harness(serverkeygen_enabled: bool) -> Harness {
 
 /// The handler calls `block_on` internally, so it must run off the reactor —
 /// the CoAP server invokes it through `spawn_blocking` for the same reason.
-async fn dispatch(
-    h: &Harness,
-) -> Result<kipuka_coap::server::EstResponse, kipuka_coap::CoapError> {
+async fn dispatch(h: &Harness) -> Result<kipuka_coap::server::EstResponse, kipuka_coap::CoapError> {
     let handler = h.handler.clone();
     let csr = h.csr_der.clone();
     let cert = h.client_cert.clone();
     tokio::task::spawn_blocking(move || {
-        handler.handle(
-            EstOperation::ServerKeygen,
-            None,
-            &csr,
-            None,
-            Some(&cert),
-        )
+        handler.handle(EstOperation::ServerKeygen, None, &csr, None, Some(&cert))
     })
     .await
     .unwrap()
@@ -199,7 +191,11 @@ async fn skg_returns_a_fresh_key_and_matching_certificate() {
     );
 
     let parts = decode_multipart_core(&response.payload);
-    assert_eq!(parts.len(), 2, "one private key part and one certificate part");
+    assert_eq!(
+        parts.len(),
+        2,
+        "one private key part and one certificate part"
+    );
 
     // Ordering is pinned here: private key first, then certificate.
     assert_eq!(parts[0].0, APPLICATION_PKCS8);

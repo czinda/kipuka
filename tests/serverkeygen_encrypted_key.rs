@@ -75,7 +75,9 @@ async fn run(encrypt: bool, with_client_cert: bool) -> Result<Case, kipuka::erro
         kipuka::auth::EstAuth(identity),
         kipuka::routes::LabelExtractor::resolve(&server.state, None).unwrap(),
         axum::extract::State(server.state.clone()),
-        base64::engine::general_purpose::STANDARD.encode(&csr).into(),
+        base64::engine::general_purpose::STANDARD
+            .encode(&csr)
+            .into(),
     )
     .await?;
 
@@ -145,8 +147,7 @@ async fn enabling_encryption_wraps_the_key_for_the_requester() {
         .decrypt(&client_key, &client_cert)
         .expect("the requester must be able to decrypt the key with its own certificate");
 
-    let recovered =
-        PKey::private_key_from_pkcs8(&decrypted).expect("the plaintext must be PKCS#8");
+    let recovered = PKey::private_key_from_pkcs8(&decrypted).expect("the plaintext must be PKCS#8");
 
     // And it must be the key that was actually certified.
     let cert_part = parts

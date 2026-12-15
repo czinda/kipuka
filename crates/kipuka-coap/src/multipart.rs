@@ -150,10 +150,7 @@ mod tests {
         assert_eq!(&encoded[4..7], &[0x59, 0x01, 0x2C]);
         let after_key = 7 + 300;
         assert_eq!(&encoded[after_key..after_key + 3], &[0x19, 0x01, 0x19]);
-        assert_eq!(
-            &encoded[after_key + 3..after_key + 6],
-            &[0x59, 0x02, 0xBC]
-        );
+        assert_eq!(&encoded[after_key + 3..after_key + 6], &[0x59, 0x02, 0xBC]);
         assert_eq!(encoded.len(), after_key + 6 + 700);
     }
 }

@@ -415,7 +415,8 @@ fn handle_serverkeygen(
     if state.dogtag.is_some() {
         return Err(CoapError::Internal(
             "server-side key generation for a Dogtag-backed CA is available over the \
-             HTTP transport only".into(),
+             HTTP transport only"
+                .into(),
         ));
     }
 
