@@ -58,6 +58,10 @@ impl TestCa {
     }
 
     /// Build a [`CaState`] from this test CA for insertion into [`AppState`].
+    /// Build the `CaState` for a CA with the harness's own defaults.
+    ///
+    /// Prefer [`TestCa::to_ca_state_from`] when a `[[ca]]` config is at
+    /// hand: this one cannot honour settings the test put there.
     pub fn to_ca_state(&self, id: &str) -> CaState {
         CaState {
             id: id.to_string(),
@@ -70,6 +74,32 @@ impl TestCa {
             ocsp_url: None,
             crl_cache: Mutex::new(None),
             cab_forum_compliant: false,
+        }
+    }
+
+    /// Build the `CaState` the server would build from `ca_config`.
+    ///
+    /// Mirrors `main.rs`, including its ML-DSA hash override. The
+    /// harness previously hardcoded `hash_algorithm` and
+    /// `validity_days`, so a test that set either in its `[[ca]]` section
+    /// was served a CA that ignored it — which is how the CNSA checks
+    /// first looked broken.
+    pub fn to_ca_state_from(&self, ca_config: &kipuka::config::CaConfig) -> CaState {
+        CaState {
+            id: ca_config.id.clone(),
+            key_type: ca_config.key_type.clone(),
+            cert_der: self.cert_der.clone(),
+            cert_chain: vec![self.cert_der.clone()],
+            hash_algorithm: if ca_config.key_type.starts_with("ml-dsa") {
+                "none".to_string()
+            } else {
+                ca_config.hash_algorithm.clone()
+            },
+            validity_days: ca_config.validity_days,
+            crl_url: ca_config.crl_url.clone(),
+            ocsp_url: ca_config.ocsp_url.clone(),
+            crl_cache: Mutex::new(None),
+            cab_forum_compliant: ca_config.cab_forum_compliant,
         }
     }
 }
@@ -140,10 +170,16 @@ impl TestServer {
 
         let db_ro = db.clone();
 
-        // Build CA state
+        // Build CA state from the config, as main.rs does, so a test that
+        // sets `hash_algorithm` or `validity_days` is served a CA that
+        // honours it.
         let mut cas = IndexMap::new();
-        let ca_state = Arc::new(ca.to_ca_state("default"));
-        cas.insert("default".to_string(), ca_state);
+        for ca_config in &config.cas {
+            cas.insert(
+                ca_config.id.clone(),
+                Arc::new(ca.to_ca_state_from(ca_config)),
+            );
+        }
 
         // Build OTP store
 

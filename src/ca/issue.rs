@@ -355,6 +355,13 @@ pub struct EnrollmentProfile {
     /// Default: `false`.
     #[serde(default)]
     pub must_staple: bool,
+
+    /// How strictly the CNSA Suite certificate profile (RFC 8603) applies
+    /// to requests issued under this profile.
+    ///
+    /// Default: [`CnsaMode::Off`](crate::config::CnsaMode::Off).
+    #[serde(default)]
+    pub cnsa_mode: crate::config::CnsaMode,
 }
 
 impl Default for EnrollmentProfile {
@@ -382,6 +389,35 @@ impl Default for EnrollmentProfile {
             allow_composite_ml_dsa: true,
             require_dual_cert: false,
             must_staple: false,
+            cnsa_mode: crate::config::CnsaMode::Off,
+        }
+    }
+}
+
+impl EnrollmentProfile {
+    /// The profile for one enrollment: CA defaults, narrowed by the
+    /// label, plus the server's own policy settings.
+    ///
+    /// Every enrollment entry point builds its profile here.  Before
+    /// this, each of the nine call sites built one from
+    /// [`Default::default`] and overrode `max_validity_days` alone, so a
+    /// field added to the struct reached no request — which is how
+    /// `[est].cnsa_mode` would have been dead on arrival.
+    ///
+    /// `label_max_validity_days` is the label's own override, if it set
+    /// one; `ca_validity_days` is the CA's default. The shorter of that
+    /// and the CA/B Forum maximum wins.
+    pub fn for_enrollment(
+        est: &crate::config::EstConfig,
+        ca_validity_days: u32,
+        label_max_validity_days: Option<u32>,
+    ) -> Self {
+        Self {
+            max_validity_days: label_max_validity_days
+                .unwrap_or(ca_validity_days)
+                .min(cab_forum_max_validity_days()),
+            cnsa_mode: est.cnsa_mode,
+            ..Self::default()
         }
     }
 }
@@ -480,6 +516,11 @@ fn issue_verified_request(
 
     // Step 2: Check key size against profile minimums.
     check_key_size(csr_der, profile)?;
+
+    // Step 2a: Check the CNSA Suite profile (RFC 8603), when configured.
+    // After the key-size check, so a key that fails both is reported by
+    // its size first — the narrower, clearer reason.
+    check_cnsa_profile(csr_der, profile, hash_algorithm)?;
 
     // Step 3: Validate requested validity against CA/B Forum limits.
     check_validity_period(profile)?;
@@ -903,6 +944,186 @@ fn check_subject_dn_compliance(csr_der: &[u8]) -> Result<(), IssuanceError> {
 /// [`COMPOSITE_MLDSA_ARC`]: synta_certificate::oids::COMPOSITE_MLDSA_ARC
 fn is_composite_ml_dsa(alg_oid: &[u32]) -> bool {
     alg_oid.starts_with(synta_certificate::oids::COMPOSITE_MLDSA_ARC)
+}
+
+// ── CNSA Suite profile (RFC 8603) ───────────────────────────────────────────
+
+/// The only elliptic curve the CNSA Suite admits.
+const CNSA_CURVE: &str = "P-384";
+
+/// The smallest RSA modulus the CNSA Suite admits, in bits.
+const CNSA_MIN_RSA_BITS: usize = 3072;
+
+/// The RSA public exponent the CNSA Suite requires.
+///
+/// `[CHECK]` — could not be confirmed against RFC 8603's text from this
+/// build environment (the IETF hosts are blocked). 65537 is the only
+/// exponent in practical use and the one OpenSSL generates, so a
+/// conforming request is unaffected either way; what is unverified is
+/// whether the profile *mandates* it or merely expects it.
+const CNSA_RSA_EXPONENT: u64 = 65537;
+
+/// The hash the CNSA Suite requires, as kipuka names hashes in config.
+const CNSA_HASH: &str = "sha384";
+
+/// Signature algorithm OIDs the CNSA Suite admits on a request.
+///
+/// `[CHECK]` — RSASSA-PSS is listed, but its parameters are not checked
+/// below: a conforming PSS signature uses SHA-384 with a 48-byte salt
+/// (the hash's own output length), and neither that pairing nor the
+/// salt length could be confirmed against RFC 8603's text here. A PSS
+/// request therefore passes this check on its OID alone.
+const CNSA_SIGNATURE_OIDS: &[(&str, &str)] = &[
+    ("1.2.840.10045.4.3.3", "ecdsa-with-SHA384"),
+    ("1.2.840.113549.1.1.12", "sha384WithRSAEncryption"),
+    ("1.2.840.113549.1.1.10", "RSASSA-PSS"),
+];
+
+/// Check a request against the CNSA Suite certificate profile (RFC 8603).
+///
+/// CNSA 1.0 admits ECDSA on P-384 and RSA with a modulus of at least
+/// 3072 bits, signed with SHA-384. Everything else — P-256, P-521,
+/// RSA-2048, Ed25519, ML-DSA, the composites — is outside the suite, so
+/// this rejects by allowlist rather than by denylist: an algorithm the
+/// suite does not name is not admitted by default.
+///
+/// The CA's own `hash_algorithm` is checked too. A CNSA subscriber key
+/// signed with SHA-256 does not yield a CNSA certificate, and that is a
+/// server misconfiguration the requester cannot fix, so it is reported
+/// as one.
+///
+/// Returns the reasons the request does not conform, empty when it does.
+/// The caller decides whether to reject or only to record them, per
+/// [`CnsaMode`](crate::config::CnsaMode).
+fn cnsa_profile_violations(csr_der: &[u8], hash_algorithm: &str) -> Vec<String> {
+    let mut violations = Vec::new();
+
+    let csr = match synta_certificate::csr::CertificationRequest::from_der(csr_der) {
+        Ok(csr) => csr,
+        Err(e) => {
+            // The CSR is parsed again at the chokepoint and reported
+            // there; nothing more can be said about it here.
+            return vec![format!("CSR could not be parsed for CNSA checks: {e}")];
+        }
+    };
+
+    // ── Subject public key ───────────────────────────────────────────────
+    let spki = &csr.certification_request_info.subject_pkinfo;
+    let key_bits = spki.subject_public_key.bit_len();
+    let pk_info = synta_certificate::decode_public_key_info(
+        &spki.algorithm.algorithm,
+        spki.algorithm.parameters.as_ref(),
+        spki.subject_public_key.as_bytes(),
+        key_bits,
+    );
+
+    match &pk_info {
+        synta_certificate::PublicKeyInfo::Rsa {
+            bit_count,
+            exponent,
+            ..
+        } => {
+            if *bit_count < CNSA_MIN_RSA_BITS {
+                violations.push(format!(
+                    "RSA-{bit_count} subject key: the CNSA Suite requires at least \
+                     {CNSA_MIN_RSA_BITS} bits"
+                ));
+            }
+            if *exponent != CNSA_RSA_EXPONENT {
+                violations.push(format!(
+                    "RSA public exponent {exponent}: the CNSA Suite requires \
+                     {CNSA_RSA_EXPONENT}"
+                ));
+            }
+        }
+        synta_certificate::PublicKeyInfo::Ec {
+            curve_nist_name,
+            curve_oid_str,
+            ..
+        } => {
+            let curve = curve_nist_name.unwrap_or(curve_oid_str.as_str());
+            if curve_nist_name != &Some(CNSA_CURVE) {
+                violations.push(format!(
+                    "{curve} subject key: the CNSA Suite admits only {CNSA_CURVE}"
+                ));
+            }
+        }
+        synta_certificate::PublicKeyInfo::Unknown { alg_name, .. } => {
+            violations.push(format!(
+                "{alg_name} subject key: the CNSA Suite names no such algorithm"
+            ));
+        }
+    }
+
+    // ── Request signature algorithm ──────────────────────────────────────
+    let signature_oid = csr
+        .signature_algorithm
+        .algorithm
+        .components()
+        .iter()
+        .map(|c| c.to_string())
+        .collect::<Vec<_>>()
+        .join(".");
+    if !CNSA_SIGNATURE_OIDS
+        .iter()
+        .any(|(oid, _)| *oid == signature_oid)
+    {
+        let names: Vec<&str> = CNSA_SIGNATURE_OIDS.iter().map(|(_, name)| *name).collect();
+        violations.push(format!(
+            "request signed with {signature_oid}: the CNSA Suite admits only {}",
+            names.join(", ")
+        ));
+    }
+
+    // ── The CA's own signing hash ────────────────────────────────────────
+    if !hash_algorithm.eq_ignore_ascii_case(CNSA_HASH) {
+        violations.push(format!(
+            "CA signs with {hash_algorithm}: a CNSA certificate must be signed with \
+             {CNSA_HASH}, so this is a server configuration fault, not a fault in \
+             the request"
+        ));
+    }
+
+    violations
+}
+
+/// Apply [`cnsa_profile_violations`] according to the profile's mode.
+fn check_cnsa_profile(
+    csr_der: &[u8],
+    profile: &EnrollmentProfile,
+    hash_algorithm: &str,
+) -> Result<(), IssuanceError> {
+    if !profile.cnsa_mode.checks() {
+        return Ok(());
+    }
+
+    let violations = cnsa_profile_violations(csr_der, hash_algorithm);
+    if violations.is_empty() {
+        debug!(profile = %profile.name, "request conforms to the CNSA Suite profile");
+        return Ok(());
+    }
+
+    let detail = violations.join("; ");
+    if profile.cnsa_mode.enforces() {
+        warn!(
+            profile = %profile.name,
+            violations = %detail,
+            "enrollment rejected: does not conform to the CNSA Suite profile"
+        );
+        return Err(IssuanceError::AlgorithmNotAllowed {
+            algorithm: detail,
+            profile: format!("{} (CNSA Suite, RFC 8603)", profile.name),
+        });
+    }
+
+    // Audit mode: say what enforcement would have refused, and issue.
+    warn!(
+        profile = %profile.name,
+        violations = %detail,
+        "CNSA Suite profile not met; issuing anyway because [est].cnsa_mode is \
+         \"audit\""
+    );
+    Ok(())
 }
 
 fn check_key_size(csr_der: &[u8], profile: &EnrollmentProfile) -> Result<(), IssuanceError> {

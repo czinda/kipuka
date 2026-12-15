@@ -26,6 +26,24 @@ ca_file = "/etc/kipuka/tls/client-ca-bundle.pem"
 # stapling a cached response once its nextUpdate has passed.
 # soft_fail = true
 
+[est]
+# Enforce the CNSA Suite certificate profile (RFC 8603) on every enrollment:
+# "off" (default), "audit" or "enforce".
+#
+# "enforce" admits only ECDSA on P-384 and RSA with a modulus of at least
+# 3072 bits, signed with SHA-384, and requires [[ca]].hash_algorithm to be
+# sha384 as well. Everything else -- P-256, RSA-2048, Ed25519, ML-DSA, the
+# composites -- is refused.
+#
+# "audit" runs the same checks, records what enforcement would refuse, and
+# issues anyway. Start there: turning enforcement on in one step rejects
+# every P-256 and RSA-2048 subscriber a fleet already has.
+#
+# Enforcement constrains what kipuka issues. It does not make a deployment
+# CNSA-approved: the CA key, the HSM and the operating procedures are
+# outside what this setting can speak for.
+# cnsa_mode = "audit"
+
 [database]
 # Create /var/lib/kipuka with ownership allowing the server to write.
 url = "sqlite:///var/lib/kipuka/kipuka.db?mode=rwc"

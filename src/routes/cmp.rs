@@ -1064,12 +1064,11 @@ async fn process_enrollment_request(
     // Resolve signing key (PEM or HSM).
     let resolved_key = crate::ca::issue::resolve_signing_key(ca_cfg, state.hsm.as_ref()).await?;
 
-    let profile = crate::ca::issue::EnrollmentProfile {
-        max_validity_days: ca
-            .validity_days
-            .min(crate::ca::issue::cab_forum_max_validity_days()),
-        ..crate::ca::issue::EnrollmentProfile::default()
-    };
+    let profile = crate::ca::issue::EnrollmentProfile::for_enrollment(
+        &state.config.est,
+        ca.validity_days,
+        None,
+    );
 
     // Issue the certificate.
     let result = crate::ca::issue::issue_crmf_certificate(

@@ -367,3 +367,41 @@ fn unwritten_tests_are_declared() {
         undeclared.join("\n  ")
     );
 }
+
+/// Every enrollment route must build its `EnrollmentProfile` through
+/// `for_enrollment`.
+///
+/// Each of these sites used to build one from `Default::default()` and
+/// override `max_validity_days` alone, so a field added to the struct
+/// reached no request. `[est].cnsa_mode` would have been dead on arrival
+/// (#20), and the next policy field would be too.
+#[test]
+fn every_enrollment_route_builds_its_profile_from_config() {
+    const ROUTES: &[&str] = &[
+        "src/routes/simpleenroll.rs",
+        "src/routes/simplereenroll.rs",
+        "src/routes/serverkeygen.rs",
+        "src/routes/fullcmc.rs",
+        "src/routes/cms_est.rs",
+        "src/routes/coap.rs",
+        "src/routes/cmp.rs",
+        "src/routes/star.rs",
+    ];
+
+    for path in ROUTES {
+        let full = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
+        let src = std::fs::read_to_string(&full)
+            .unwrap_or_else(|e| panic!("read {}: {e}", full.display()));
+        assert!(
+            src.contains("EnrollmentProfile::for_enrollment"),
+            "{path} issues certificates but builds its EnrollmentProfile without \
+             EnrollmentProfile::for_enrollment, so the server's policy settings \
+             do not reach the request"
+        );
+        assert!(
+            !src.contains("EnrollmentProfile::default()"),
+            "{path} still builds an EnrollmentProfile from ::default(), which \
+             ignores every configured policy"
+        );
+    }
+}

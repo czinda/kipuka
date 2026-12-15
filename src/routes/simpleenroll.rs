@@ -182,12 +182,11 @@ pub async fn post_simpleenroll(
 
     // Build the enrollment profile (use defaults for now; a full implementation
     // would load a named profile from the label config).
-    let profile = crate::ca::issue::EnrollmentProfile {
-        max_validity_days: ca
-            .validity_days
-            .min(crate::ca::issue::cab_forum_max_validity_days()),
-        ..crate::ca::issue::EnrollmentProfile::default()
-    };
+    let profile = crate::ca::issue::EnrollmentProfile::for_enrollment(
+        &state.config.est,
+        ca.validity_days,
+        label.max_validity_days,
+    );
 
     // Issue the certificate.
     let result = match crate::ca::issue::issue_certificate(

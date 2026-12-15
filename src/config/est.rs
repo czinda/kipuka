@@ -16,7 +16,7 @@
 //! When no label is specified in the URL, the default label configuration
 //! applies.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// CSR template mode configuration (draft-ietf-lamps-rfc7030-csrattrs / RFC 9908).
 ///
@@ -104,6 +104,43 @@ pub enum EstAuthMethod {
     Certificate,
 }
 
+/// How strictly the CNSA Suite certificate profile (RFC 8603) applies.
+///
+/// CNSA 1.0 admits only ECDSA on P-384 and RSA with a modulus of at least
+/// 3072 bits, signed with SHA-384.  Turning that on in one step rejects
+/// every P-256 and RSA-2048 subscriber a fleet already has, which is why
+/// `audit` exists: it reports what would be rejected without rejecting
+/// it, so an operator can see what their fleet actually sends before
+/// enforcing.
+///
+/// Enforcement does not make a deployment CNSA-approved.  It constrains
+/// what kipuka will issue; the CA key, the HSM and the operating
+/// procedures are outside what this setting can speak for.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CnsaMode {
+    /// No CNSA checks.  The profile's own key-size minimums still apply.
+    #[default]
+    Off,
+    /// Check every enrollment and reject what does not conform.
+    Enforce,
+    /// Check every enrollment, log and audit what does not conform, and
+    /// issue anyway.
+    Audit,
+}
+
+impl CnsaMode {
+    /// Whether a non-conforming request is refused.
+    pub fn enforces(&self) -> bool {
+        matches!(self, Self::Enforce)
+    }
+
+    /// Whether requests are checked at all.
+    pub fn checks(&self) -> bool {
+        !matches!(self, Self::Off)
+    }
+}
+
 /// `[est]` section — global EST protocol settings.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -111,6 +148,14 @@ pub struct EstConfig {
     /// Enable the `/simpleenroll` endpoint (RFC 7030 §4.2).
     #[serde(default = "bool_true")]
     pub simpleenroll: bool,
+
+    /// Enforce the CNSA Suite certificate profile (RFC 8603) on every
+    /// enrollment.
+    ///
+    /// Default: `off`.  See [`CnsaMode`] for what each setting does and
+    /// why `audit` exists.
+    #[serde(default)]
+    pub cnsa_mode: CnsaMode,
 
     /// Enable the `/simplereenroll` endpoint (RFC 7030 §4.2.2).
     #[serde(default = "bool_true")]
@@ -339,6 +384,7 @@ fn default_renewal_retry_after() -> u64 {
 impl Default for EstConfig {
     fn default() -> Self {
         Self {
+            cnsa_mode: CnsaMode::default(),
             simpleenroll: true,
             simplereenroll: true,
             fullcmc: false,

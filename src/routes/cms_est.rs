@@ -842,12 +842,13 @@ async fn issue_certificate_from_csr(
     // Resolve key material.
     let resolved_key = crate::ca::issue::resolve_signing_key(ca_cfg, state.hsm.as_ref()).await?;
 
-    let profile = crate::ca::issue::EnrollmentProfile {
-        max_validity_days: ca
-            .validity_days
-            .min(crate::ca::issue::cab_forum_max_validity_days()),
-        ..crate::ca::issue::EnrollmentProfile::default()
-    };
+    // This helper is reached with a CA id, not a label, so the label's own
+    // validity override does not apply here — as it did not before.
+    let profile = crate::ca::issue::EnrollmentProfile::for_enrollment(
+        &state.config.est,
+        ca.validity_days,
+        None,
+    );
 
     let result = crate::ca::issue::issue_certificate(
         csr_der,
