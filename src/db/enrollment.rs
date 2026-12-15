@@ -68,6 +68,70 @@ fn key_type_columns(key_type: &KeyType) -> (String, i64) {
     }
 }
 
+/// Record a completed generation, without letting bookkeeping destroy the key.
+///
+/// Every `/serverkeygen` path can only inventory a key *after* the certificate
+/// has been issued and persisted and the response assembled — the row needs the
+/// key type and the archival outcome, which are not known before that. So a
+/// failing insert must not propagate: it would turn a successful enrollment
+/// into a 5xx, and the response that is dropped with it is the only copy of the
+/// subscriber's private key on every `NotArchived` path. The certificate would
+/// stay live in `certificates` and in the CA's accounting while its key no
+/// longer existed anywhere, leaving the subscriber unable to use it and the CA
+/// unable to tell a lost key from a delivered one.
+///
+/// A missing inventory row is the lesser loss and it is not a silent one: the
+/// failure is logged at error level and recorded as a `serverkeygen_inventory_failed`
+/// audit event, so FAU_GEN.1 still accounts for the generation and the gap is
+/// attributable. Recovery data is never lost this way either — where a key is
+/// escrowed it is the external KRA that holds it, and the KRA indexes it
+/// independently of this table.
+#[allow(clippy::too_many_arguments)]
+pub async fn record_server_generated_key_best_effort(
+    state: &crate::state::AppState,
+    ca_id: &str,
+    label: Option<&str>,
+    auth_method: &str,
+    entity_id: &str,
+    csr_der: &[u8],
+    key_type: &KeyType,
+    archival: &KeyArchival,
+) {
+    if let Err(error) = record_server_generated_key(
+        state,
+        ca_id,
+        label,
+        auth_method,
+        entity_id,
+        csr_der,
+        key_type,
+        archival,
+    )
+    .await
+    {
+        let (key_type_name, key_size) = key_type_columns(key_type);
+        tracing::error!(
+            %error,
+            ca_id = %ca_id,
+            entity_id = %entity_id,
+            key_type = %key_type_name,
+            key_size,
+            "could not inventory a server-generated key; the certificate was issued and \
+             the key delivered, so the enrollment stands and only the inventory row is \
+             missing"
+        );
+        state
+            .record_audit_event_with_actor(
+                "serverkeygen_inventory_failed",
+                entity_id,
+                &format!(
+                    "ca_id={ca_id}, key_type={key_type_name}, key_size={key_size}, error={error}"
+                ),
+            )
+            .await;
+    }
+}
+
 /// Record a completed server-side key generation.
 ///
 /// Inserts the `enrollment_requests` row describing the request and the
@@ -75,10 +139,12 @@ fn key_type_columns(key_type: &KeyType) -> (String, i64) {
 ///
 /// The id of the enrollment row is read back with a follow-up select rather
 /// than `RETURNING`, which is not uniformly available across SQLite, PostgreSQL
-/// and MariaDB through the sqlx `Any` driver. The predicate pins request type,
-/// CSR hash, CA and entity, so the only way to mismatch is two byte-identical
-/// requests from the same entity to the same CA interleaving — in which case
-/// the two rows are equivalent anyway.
+/// and MariaDB through the sqlx `Any` driver. Both statements run inside one
+/// write transaction and the predicate pins every column the insert set —
+/// request type, CSR hash, CA, label, auth method, entity and the timestamp
+/// this call generated — so a concurrent enrollment that differs in any of them
+/// cannot be selected by mistake. Two requests that match on all of those are
+/// genuinely interchangeable rows.
 pub async fn record_server_generated_key(
     state: &crate::state::AppState,
     ca_id: &str,
@@ -92,6 +158,8 @@ pub async fn record_server_generated_key(
     let csr_hash = hex::encode(Sha256::digest(csr_der));
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
 
+    let mut tx = crate::db::begin_write(&state.db, state.db_kind).await?;
+
     sqlx::query(crate::db::pg_sql(
         "INSERT INTO enrollment_requests \
          (request_type, csr_hash, ca_id, label, auth_method, entity_id, status, completed_at) \
@@ -103,19 +171,25 @@ pub async fn record_server_generated_key(
     .bind(auth_method)
     .bind(entity_id)
     .bind(&now)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await
     .map_err(|e| KipukaError::Db(format!("enrollment request persistence failed: {e}")))?;
 
     let enrollment_id: i64 = sqlx::query_scalar(crate::db::pg_sql(
         "SELECT id FROM enrollment_requests \
-         WHERE request_type = 'serverkeygen' AND csr_hash = ? AND ca_id = ? AND entity_id = ? \
+         WHERE request_type = 'serverkeygen' AND csr_hash = ? AND ca_id = ? \
+           AND entity_id = ? AND auth_method = ? AND completed_at = ? \
+           AND ((label IS NULL AND ? IS NULL) OR label = ?) \
          ORDER BY id DESC LIMIT 1",
     ))
     .bind(&csr_hash)
     .bind(ca_id)
     .bind(entity_id)
-    .fetch_one(&state.db)
+    .bind(auth_method)
+    .bind(&now)
+    .bind(label)
+    .bind(label)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| KipukaError::Db(format!("enrollment request lookup failed: {e}")))?;
 
@@ -135,9 +209,13 @@ pub async fn record_server_generated_key(
     .bind(key_size)
     .bind(archived)
     .bind(archive_id)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await
     .map_err(|e| KipukaError::Db(format!("server-generated key persistence failed: {e}")))?;
+
+    tx.commit()
+        .await
+        .map_err(|e| KipukaError::Db(format!("enrollment inventory commit failed: {e}")))?;
 
     tracing::info!(
         ca_id = %ca_id,

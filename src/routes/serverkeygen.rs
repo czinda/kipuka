@@ -386,7 +386,7 @@ pub async fn post_serverkeygen(
         // Inventory the generated key. The KRA archived it through the CA
         // connector, so record that authority's identifier; kipuka keeps no
         // copy of the key itself.
-        crate::db::enrollment::record_server_generated_key(
+        crate::db::enrollment::record_server_generated_key_best_effort(
             &state,
             ca_id,
             Some(&label.label),
@@ -398,7 +398,7 @@ pub async fn post_serverkeygen(
                 archive_id: sskg_result.request_id.clone(),
             },
         )
-        .await?;
+        .await;
 
         state
             .record_audit_event(
@@ -424,6 +424,7 @@ pub async fn post_serverkeygen(
     // An algorithm or size this server will not generate is rejected with 400
     // rather than substituted.
     let key_type = negotiate_key_type(&csr_der)?;
+    reject_local_kem_key_type(&key_type)?;
 
     tracing::info!(
         ca_id = %ca_id,
@@ -509,7 +510,7 @@ pub async fn post_serverkeygen(
 
     // Inventory the generated key. Nothing escrows it on this path, so the
     // row records that no copy exists rather than implying recoverability.
-    crate::db::enrollment::record_server_generated_key(
+    crate::db::enrollment::record_server_generated_key_best_effort(
         &state,
         ca_id,
         Some(&label.label),
@@ -519,7 +520,7 @@ pub async fn post_serverkeygen(
         &key_type,
         &crate::db::enrollment::KeyArchival::NotArchived,
     )
-    .await?;
+    .await;
 
     state
         .record_audit_event(
@@ -532,6 +533,38 @@ pub async fn post_serverkeygen(
         .await;
 
     Ok(resp)
+}
+
+/// Refuse a key-encapsulation key type on a locally signed label.
+///
+/// The local path certifies a generated key by rebuilding a self-signed PKCS#10
+/// around it and feeding that to the shared issuance chokepoint, which enforces
+/// proof-of-possession. A KEM key cannot sign, so that round-trip is impossible
+/// and [`build_keygen_csr`] refuses it.
+///
+/// That refusal reads the *generated* SPKI, so it only fires after a full
+/// ML-KEM key pair has been generated and thrown away — an authenticated client
+/// could drive CA CPU by asking for ML-KEM repeatedly. This check is keyed off
+/// the negotiated [`KeyType`] instead, so the request is refused before any key
+/// generation. The SPKI check stays as the backstop for callers that build a
+/// CSR without negotiating first.
+pub(crate) fn reject_local_kem_key_type(
+    key_type: &crate::ca::keygen::KeyType,
+) -> Result<(), KipukaError> {
+    if let crate::ca::keygen::KeyType::MlKem(level) = key_type {
+        let name = match level {
+            crate::ca::keygen::MlKemLevel::MlKem512 => "ML-KEM-512",
+            crate::ca::keygen::MlKemLevel::MlKem768 => "ML-KEM-768",
+            crate::ca::keygen::MlKemLevel::MlKem1024 => "ML-KEM-1024",
+        };
+        return Err(KipukaError::BadRequest(format!(
+            "{name} server-side key generation is not available on a locally signed CA \
+             label: a key-encapsulation key cannot self-sign the request this path \
+             builds. Use a Dogtag/KRA-backed label with the parameter set enabled in \
+             [dogtag].sskg_ml_kem_parameter_sets."
+        )));
+    }
+    Ok(())
 }
 
 /// Build the key-generation configuration for this deployment.
@@ -803,9 +836,16 @@ pub(crate) fn describe_csr_key_algorithm(csr_der: &[u8]) -> String {
 /// 1. The certificate chain (PKCS#7 certs-only, base64-encoded)
 /// 2. The private key (PKCS#8 DER, base64-encoded)
 ///
-/// The base64 rendering of the private key and the assembled body are both
-/// held in [`Zeroizing`] so no plaintext copy of the subscriber's key outlives
-/// the response (NIAP CA PP FCS_CKM.4).
+/// # Residual exposure, stated plainly
+///
+/// The base64 rendering of the private key and the assembled body are held in
+/// [`Zeroizing`], so those two buffers are scrubbed on drop (NIAP CA PP
+/// FCS_CKM.4). The buffer finally handed to the HTTP stack is **not**: the
+/// response body is an owned `Vec<u8>` that hyper takes and frees itself, and
+/// nothing here can scrub it afterwards. This shortens the window in which
+/// plaintext key material sits on the heap; it does not remove it. Do not read
+/// the `Zeroizing` here as a claim that no plaintext copy outlives the
+/// response.
 pub(crate) fn build_multipart_response(
     cert_pkcs7_der: &[u8],
     private_key_pkcs8: &[u8],

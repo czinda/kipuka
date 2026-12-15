@@ -73,7 +73,9 @@ described working code as absent.
   CoAP; DTLS not implemented (#9). ✅ serverkeygen over CoAP returns the key and certificate
   in an RFC 8710 `multipart/core` container; the part ordering has not been re-checked
   against RFC 9148 §5.5 (the IETF hosts are blocked from the build environment) and is
-  pinned by `tests/coap_serverkeygen.rs`. A Dogtag-backed label is HTTP-only (#18).
+  pinned by `tests/coap_serverkeygen.rs`. The CoAP `/skg` path requires an authenticated
+  client certificate and honours `[est].serverkeygen_encrypt_key`, wrapping the key part
+  as CMS EnvelopedData addressed to the requester exactly as the HTTP path does. A Dogtag-backed label is HTTP-only (#18).
 - ✅ SQLite/PostgreSQL/MariaDB database backends (via sqlx Any driver)
 - Container image: quay.io/czinda/kipuka (x86_64 latest, arm64 latest-arm64)
 - API docs: kipuka.dev (GitLab Pages, cargo doc)

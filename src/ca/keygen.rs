@@ -245,10 +245,17 @@ pub fn generate_key_pair(
 ) -> Result<KeyGenResult, KeyGenError> {
     validate_key_type(key_type)?;
 
-    // Policy gate (NIAP CA PP FCS_CKM.1): only generate key types the
-    // deployment has explicitly allowed.  Previously `allowed_types` was
-    // populated but never consulted, so any syntactically valid key type was
-    // generated regardless of configuration.
+    // Only generate key types `allowed_types` lists.  Previously the field was
+    // populated but never consulted, so it could not constrain anything.
+    //
+    // This is not yet an operator-facing control, and must not be described as
+    // one: every caller builds its config from [`KeyGenConfig::default`] (see
+    // `routes::serverkeygen::keygen_config`, which sets only `use_hsm`), and the
+    // default list contains every type `negotiate_key_type` can return — so the
+    // check cannot currently reject a request that reached it.  It constrains
+    // in-tree callers that construct a narrower config, and gives a single
+    // chokepoint for a future `[est]` allowlist to feed.  Claiming FCS_CKM.1
+    // key-generation policy enforcement needs that configuration path first.
     if !config.allowed_types.contains(key_type) {
         return Err(KeyGenError::UnsupportedKeyType(format!(
             "{key_type:?} is not in the configured allowed_types for this deployment"
