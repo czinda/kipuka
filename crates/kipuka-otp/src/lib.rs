@@ -17,8 +17,6 @@ pub use generate::{OtpGenerator, OtpGeneratorConfig, OtpMetadata};
 pub use store::{DbOtpStore, InMemoryOtpStore, OtpRecord, OtpStore as OtpStoreTrait};
 pub use validate::{OtpValidator, ValidationResult};
 
-use std::sync::Arc;
-
 /// Errors produced by OTP operations.
 #[derive(Debug, thiserror::Error)]
 pub enum OtpError {
@@ -55,18 +53,3 @@ pub enum OtpError {
 
 /// Convenience alias for OTP operation results.
 pub type OtpResult<T> = Result<T, OtpError>;
-
-/// Placeholder OTP storage and validation engine.
-///
-/// Preserves backward compatibility with the main binary's initialization
-/// until the full OTP subsystem is wired in.
-pub struct OtpStore {
-    _private: (),
-}
-
-impl OtpStore {
-    /// Create a placeholder OTP store (backend integration pending).
-    pub fn placeholder() -> Arc<Self> {
-        Arc::new(Self { _private: () })
-    }
-}

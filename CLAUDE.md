@@ -45,6 +45,44 @@ numbers the same issues **+4** (GitHub #5 = GitLab #9) — never copy a GitLab n
 - ✅ mTLS and GSSAPI/Kerberos authentication; ⛔ OTP authentication — `OtpStore::placeholder()` wired instead of the real store; non-functional (#6)
 - 🟡 Revocation/security: OCSP checking ✅; CRL fallback only on mTLS re-enroll path (#19); OCSP stapling built but not wired into TLS (#12); ✅ CSR self-signature/PoP **is** enforced at the `ca::issue::issue_certificate` chokepoint (RFC 7030 §4.2), so every direct-signing path inherits it; a failed PoP now returns 400 and is audited as enroll.reject (tracked by #5, now closed; see tests/csr_pop.rs)
 - ⛔ CoAP transport (RFC 7252/9148/9483): EST-coaps enrollment works over **plaintext** CoAP; DTLS not implemented (#9); serverkeygen over CoAP returns error (#18)
+- ✅ /serverkeygen — generates a real server-side key pair and returns it with the issued
+  certificate as `multipart/mixed` (RFC 7030 §4.4). Three backends: Dogtag CA SSKG profile
+  with KRA archival, local software, and local HSM (`[hsm].serverkeygen`, keys generated in
+  the token and wrapped out via `C_WrapKey`; the PKCS#11 calls are not covered by CI — see
+  `tests/hsm_serverkeygen.rs`). `[est].serverkeygen` is **opt-in and false by default**, by
+  design. Key part is `application/pkcs8`, or CMS EnvelopedData addressed to the requester
+  when `[est].serverkeygen_encrypt_key` is set. Generated keys are inventoried in
+  `server_generated_keys`; kipuka never escrows the key itself. Local ML-KEM is refused —
+  a KEM key cannot self-sign the request the local path rebuilds, so ML-KEM needs the
+  KRA-backed path (`[dogtag].sskg_ml_kem_parameter_sets`). The earlier claim that this
+  endpoint merely signed the client CSR was wrong (#17).
+- 🟡 /fullcmc — the route **is** registered (`routes/est.rs`, despite a stale "TODO:
+  re-enable" comment above it) and gated by `[est].fullcmc`, false by default; CRMF
+  requests remain unsupported (#16)
+- ✅ CMS-EST endpoints (RFC 8295) /cms/* — the router nest is live at `routes/est.rs`;
+  `/cms/serverkeygen` is exercised by `tests/serverkeygen_protocol_response.rs`. The ⛔
+  claim (#10) was stale.
+- 🟡 CMP protocol (RFC 4210) — general-message (genm) returns empty GenRepContent; request/response ASN.1 partial (#15)
+- ⛔ STAR certificates (RFC 8739) — fully implemented but StarManager/renewal task never started; routes return 503 (#7)
+- 🟡 synta-cmc: RFC 5272 CMC (PKIData/PKIResponse builders/parsers) — PKCS#10 only; see #16/#20/#21
+- ✅ CMS SignedData verification and EnvelopedData construction (RFC 5652)
+- 🟡 Multi-CA HA failover — HaManager **is** wired (main.rs:328-331) and runs when `[ha].enabled`; failover strategies, circuit breaker, and the health loop are exercised by `tests/ha_failover.rs`/`tests/multi_ca_ha.rs`. Residual gaps (#12): `QueueAndRetry` unreachable (`Reject` hardcoded), no shipped `[ha]` example config; the HA-*disabled* `/admin/health` count that used to falsely report "healthy" is now fixed (merged: 7568d75, PR #31 / MR !6)
+- ✅ PKCS#11 HSM integration for CA key protection, and for subscriber keys when
+  `[hsm].serverkeygen` is set (generic PKCS#11; vendors are library-path mappings, no
+  FIPS-mode enforcement — #14)
+- ✅ Dogtag PKI integration (CA enrollment, KRA key generation, CMC passthrough)
+- ✅ mTLS and GSSAPI/Kerberos authentication; ✅ OTP authentication — validated directly
+  against `otp_tokens` by `auth::otp` (SHA-256 hashed tokens, constant-time compare, atomic
+  single-use consume, FIA_AFL.1 lockout, audit on rejection), covered by `tests/otp_auth.rs`.
+  The `OtpStore::placeholder()` that made this look unimplemented was never read and has
+  been removed (#6). Note `kipuka-otp`'s `DbOtpStore`/`OtpGenerator`/`OtpValidator` are
+  still unused by the server.
+- 🟡 Revocation/security: OCSP checking ✅; CRL fallback only on mTLS re-enroll path (#19); OCSP stapling built but not wired into TLS (#12); ✅ CSR self-signature/PoP **is** enforced at the `ca::issue::issue_certificate` chokepoint (RFC 7030 §4.2), so every direct-signing path inherits it; a failed PoP now returns 400 and is audited as enroll.reject (#9 core done; see tests/csr_pop.rs)
+- 🟡 CoAP transport (RFC 7252/9148/9483): EST-coaps enrollment works over **plaintext**
+  CoAP; DTLS not implemented (#9). ✅ serverkeygen over CoAP returns the key and certificate
+  in an RFC 8710 `multipart/core` container; the part ordering has not been re-checked
+  against RFC 9148 §5.5 (the IETF hosts are blocked from the build environment) and is
+  pinned by `tests/coap_serverkeygen.rs`. A Dogtag-backed label is HTTP-only (#18).
 - ✅ SQLite/PostgreSQL/MariaDB database backends (via sqlx Any driver)
 - Container image: quay.io/czinda/kipuka (x86_64 latest, arm64 latest-arm64)
 - API docs: kipuka.dev (GitLab Pages, cargo doc)

@@ -7,10 +7,20 @@
 
 FROM rust:1.88-slim-bookworm AS builder
 
-# Kryoptic requires OpenSSL 3.2+ — build from Debian trixie packages
+# Kryoptic requires OpenSSL 3.2+ — build from Debian trixie packages.
+#
+# --no-install-recommends matters here: without it apt pulls the Recommends
+# chains of opensc and libclang-dev, which include X11 libraries (libxext6,
+# libxmuu1) and other packages a PKCS#11 build never uses.  On a podman
+# machine with a small virtual disk that surplus is enough to fail the
+# build with "No space left on device" partway through dpkg.
+#
+# opensc is deliberately absent from this stage: it supplies pkcs11-tool,
+# which is needed to drive the token at run time, not to compile the
+# library.  The runtime stage below installs it.
 RUN echo "deb http://deb.debian.org/debian trixie main" > /etc/apt/sources.list.d/trixie.list \
-    && apt-get update && apt-get install -y -t trixie \
-    libssl-dev pkg-config opensc sqlite3 libsqlite3-dev \
+    && apt-get update && apt-get install -y --no-install-recommends -t trixie \
+    libssl-dev pkg-config sqlite3 libsqlite3-dev \
     clang libclang-dev cmake git \
     && rm -rf /var/lib/apt/lists/*
 
@@ -20,7 +30,7 @@ RUN git clone --depth 1 https://github.com/latchset/kryoptic.git . \
 
 FROM debian:trixie-slim
 
-RUN apt-get update && apt-get install -y \
+RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates libssl3t64 opensc sqlite3 p11-kit \
     openssl libengine-pkcs11-openssl gnutls-bin \
     && rm -rf /var/lib/apt/lists/*

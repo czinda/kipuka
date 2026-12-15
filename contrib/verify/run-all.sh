@@ -125,6 +125,9 @@ SCRIPTS=(
     "$SCRIPT_DIR/verify-csrattrs-template.sh"
 )
 # These require special infrastructure (HSM, extra DB, CoAP tooling):
+#   verify-serverkeygen.sh  — needs [est].serverkeygen = true; run with
+#                             --profile sskg, or EXPECT_DISABLED=1 against
+#                             a profile where the endpoint is off
 #   verify-hsm-kryoptic.sh  — run with: --profile hsm
 #   verify-databases.sh     — run with: --profile postgres / mariadb
 #   verify-coap.sh          — requires CoAP/DTLS client

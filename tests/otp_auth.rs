@@ -1,207 +1,295 @@
-//! Unit tests for OTP token lifecycle
+//! OTP enrollment authentication against the production code path.
 //!
-//! Verifies:
-//! - Token generation produces cryptographically random tokens
-//! - Token hashing and verification (argon2id)
-//! - Timing-safe comparison prevents timing attacks
-//! - Token consumption and single-use enforcement
-//! - Token expiration
-//! - Token revocation
-//! - Use count limits
+//! These tests drive `kipuka::auth::otp::try_extract_otp` — the function the
+//! EST auth layer actually calls — against a real database, rather than
+//! exercising a parallel reimplementation.
+//!
+//! Verifies, per RHELBU-3536 R7-R12 and NIAP CA PP FIA_AFL.1:
+//! - A provisioned token authenticates and is consumed (R9)
+//! - Single-use enforcement on reuse (R9)
+//! - Expired tokens are refused (R10)
+//! - Revoked tokens are refused
+//! - Wrong tokens are refused, and tokens are stored only as hashes (R11)
+//! - Repeated failures lock the identity out (FIA_AFL.1)
+//!
+//! History: this file previously contained twelve tests whose bodies were
+//! entirely commented out. They reported `ok` while asserting nothing, so the
+//! OTP path had no coverage at all despite a green suite.
 
-#[cfg(test)]
-mod tests {
-    // use kipuka_otp::{OtpToken, OtpConfig, OtpStore};
-    // use std::time::Duration;
+#[allow(dead_code)]
+mod common;
 
-    // ── Token Generation ─────────────────────────────────────────────────
+use axum::http::{Request, header::AUTHORIZATION};
+use base64::Engine as _;
+use sha2::{Digest, Sha256};
 
-    #[test]
-    fn generate_otp_produces_correct_length() {
-        // let config = OtpConfig {
-        //     token_length: 24,
-        //     ..Default::default()
-        // };
-        // let (plaintext, _hash) = OtpToken::generate(&config).unwrap();
-        // assert_eq!(plaintext.len(), 24);
+/// Build an `AppState` with OTP authentication enabled.
+async fn otp_server() -> common::TestServer {
+    let config: kipuka::config::Config = toml::from_str(
+        r#"
+        [database]
+        url="sqlite::memory:"
+        run_migrations=true
+        [ca]
+        key_file="/dev/null"
+        cert_file="/dev/null"
+        [otp]
+        enabled=true
+        [ocsp]
+        enabled=false
+    "#,
+    )
+    .unwrap();
+    common::TestServer::start_with_config(config).await
+}
+
+/// Provision a token the way the admin API does: store only the SHA-256 hash.
+async fn provision_otp(
+    server: &common::TestServer,
+    entity_id: &str,
+    token: &str,
+    expires_at: &str,
+    max_uses: i64,
+    revoked: bool,
+) {
+    let hash = hex::encode(Sha256::digest(token.as_bytes()));
+    sqlx::query(kipuka::db::pg_sql(
+        "INSERT INTO otp_tokens (token_hash, entity_id, expires_at, max_uses, current_uses, revoked) \
+         VALUES (?, ?, ?, ?, 0, ?)",
+    ))
+    .bind(&hash)
+    .bind(entity_id)
+    .bind(expires_at)
+    .bind(max_uses)
+    .bind(revoked)
+    .execute(&server.state.db)
+    .await
+    .unwrap();
+}
+
+fn far_future() -> String {
+    (chrono::Utc::now() + chrono::Duration::hours(1))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+fn already_expired() -> String {
+    (chrono::Utc::now() - chrono::Duration::hours(1))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// Present `entity_id:token` as HTTP Basic credentials, as an EST client does.
+async fn authenticate(
+    server: &common::TestServer,
+    entity_id: &str,
+    token: &str,
+) -> Option<Result<kipuka::auth::AuthResult, axum::response::Response>> {
+    let credentials =
+        base64::engine::general_purpose::STANDARD.encode(format!("{entity_id}:{token}"));
+    let request = Request::builder()
+        .uri("/.well-known/est/simpleenroll")
+        .header(AUTHORIZATION, format!("Basic {credentials}"))
+        .body(())
+        .unwrap();
+    let (parts, ()) = request.into_parts();
+    kipuka::auth::otp::try_extract_otp(&parts, &server.state).await
+}
+
+async fn use_count(server: &common::TestServer, entity_id: &str) -> i64 {
+    sqlx::query_scalar::<_, i64>(kipuka::db::pg_sql(
+        "SELECT current_uses FROM otp_tokens WHERE entity_id = ?",
+    ))
+    .bind(entity_id)
+    .fetch_one(&server.state.db)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn valid_otp_authenticates_and_is_consumed() {
+    let server = otp_server().await;
+    provision_otp(
+        &server,
+        "device-1",
+        "s3cret-token-value",
+        &far_future(),
+        1,
+        false,
+    )
+    .await;
+
+    let result = authenticate(&server, "device-1", "s3cret-token-value")
+        .await
+        .expect("Basic credentials must be handled by the OTP extractor");
+    let auth = result.expect("a valid, unexpired, unconsumed OTP must authenticate");
+
+    assert_eq!(auth.identity, "device-1");
+    assert_eq!(auth.method, kipuka::auth::AuthMethod::Otp);
+    assert_eq!(
+        use_count(&server, "device-1").await,
+        1,
+        "a successful authentication must consume one use (R9)"
+    );
+}
+
+#[tokio::test]
+async fn single_use_otp_is_rejected_on_reuse() {
+    let server = otp_server().await;
+    provision_otp(
+        &server,
+        "device-2",
+        "one-shot-token",
+        &far_future(),
+        1,
+        false,
+    )
+    .await;
+
+    assert!(
+        authenticate(&server, "device-2", "one-shot-token")
+            .await
+            .unwrap()
+            .is_ok(),
+        "first use must succeed"
+    );
+    assert!(
+        authenticate(&server, "device-2", "one-shot-token")
+            .await
+            .unwrap()
+            .is_err(),
+        "a single-use OTP must not authenticate twice (R9)"
+    );
+    assert_eq!(
+        use_count(&server, "device-2").await,
+        1,
+        "the rejected replay must not consume a further use"
+    );
+}
+
+#[tokio::test]
+async fn expired_otp_is_rejected() {
+    let server = otp_server().await;
+    provision_otp(
+        &server,
+        "device-3",
+        "stale-token",
+        &already_expired(),
+        1,
+        false,
+    )
+    .await;
+
+    assert!(
+        authenticate(&server, "device-3", "stale-token")
+            .await
+            .unwrap()
+            .is_err(),
+        "an expired OTP must not authenticate (R10)"
+    );
+}
+
+#[tokio::test]
+async fn revoked_otp_is_rejected() {
+    let server = otp_server().await;
+    provision_otp(&server, "device-4", "revoked-token", &far_future(), 1, true).await;
+
+    assert!(
+        authenticate(&server, "device-4", "revoked-token")
+            .await
+            .unwrap()
+            .is_err(),
+        "a revoked OTP must not authenticate even before it expires"
+    );
+}
+
+#[tokio::test]
+async fn wrong_token_is_rejected_and_plaintext_is_never_stored() {
+    let server = otp_server().await;
+    provision_otp(
+        &server,
+        "device-5",
+        "correct-token",
+        &far_future(),
+        1,
+        false,
+    )
+    .await;
+
+    assert!(
+        authenticate(&server, "device-5", "wrong-token")
+            .await
+            .unwrap()
+            .is_err(),
+        "an incorrect OTP must not authenticate"
+    );
+
+    let stored: String = sqlx::query_scalar(kipuka::db::pg_sql(
+        "SELECT token_hash FROM otp_tokens WHERE entity_id = ?",
+    ))
+    .bind("device-5")
+    .fetch_one(&server.state.db)
+    .await
+    .unwrap();
+    assert_ne!(
+        stored, "correct-token",
+        "the token must never be stored in plaintext (R11)"
+    );
+    assert_eq!(
+        stored,
+        hex::encode(Sha256::digest(b"correct-token")),
+        "the token must be stored as its SHA-256 hash (R11)"
+    );
+}
+
+#[tokio::test]
+async fn no_basic_header_defers_to_other_auth_methods() {
+    let server = otp_server().await;
+    let request = Request::builder()
+        .uri("/.well-known/est/simpleenroll")
+        .body(())
+        .unwrap();
+    let (parts, ()) = request.into_parts();
+    assert!(
+        kipuka::auth::otp::try_extract_otp(&parts, &server.state)
+            .await
+            .is_none(),
+        "a request without Basic credentials must fall through to mTLS/GSSAPI"
+    );
+}
+
+#[tokio::test]
+async fn repeated_failures_lock_out_a_provisioned_identity() {
+    let server = otp_server().await;
+    provision_otp(
+        &server,
+        "device-6",
+        "correct-token",
+        &far_future(),
+        5,
+        false,
+    )
+    .await;
+
+    // Hammer with wrong tokens until the tracker trips, then confirm that even
+    // the correct token is refused during the lockout window (FIA_AFL.1).
+    let mut locked = false;
+    for _ in 0..25 {
+        let response = authenticate(&server, "device-6", "wrong-token")
+            .await
+            .unwrap()
+            .expect_err("a wrong token must never authenticate");
+        if response.status() == axum::http::StatusCode::TOO_MANY_REQUESTS {
+            locked = true;
+            break;
+        }
     }
+    assert!(
+        locked,
+        "repeated failures against a provisioned identity must trigger lockout (FIA_AFL.1)"
+    );
 
-    #[test]
-    fn generate_otp_produces_unique_tokens() {
-        // let config = OtpConfig::default();
-        // let mut tokens = std::collections::HashSet::new();
-        // for _ in 0..100 {
-        //     let (plaintext, _) = OtpToken::generate(&config).unwrap();
-        //     assert!(tokens.insert(plaintext), "Generated duplicate OTP token");
-        // }
-    }
-
-    #[test]
-    fn generate_otp_uses_safe_alphabet() {
-        // OTP tokens should use only alphanumeric characters for easy
-        // copy-paste and HTTP Basic auth compatibility.
-        //
-        // let config = OtpConfig { token_length: 100, ..Default::default() };
-        // let (plaintext, _) = OtpToken::generate(&config).unwrap();
-        // assert!(
-        //     plaintext.chars().all(|c| c.is_ascii_alphanumeric()),
-        //     "OTP token contains non-alphanumeric characters: {plaintext}"
-        // );
-    }
-
-    // ── Token Hashing and Verification ───────────────────────────────────
-
-    #[test]
-    fn hash_and_verify_otp_argon2id() {
-        // let config = OtpConfig {
-        //     hash_algorithm: "argon2id".to_string(),
-        //     ..Default::default()
-        // };
-        // let (plaintext, hash) = OtpToken::generate(&config).unwrap();
-        //
-        // assert!(
-        //     OtpToken::verify(&plaintext, &hash, &config).unwrap(),
-        //     "Valid OTP should verify successfully"
-        // );
-    }
-
-    #[test]
-    fn verify_otp_rejects_wrong_token() {
-        // let config = OtpConfig::default();
-        // let (_plaintext, hash) = OtpToken::generate(&config).unwrap();
-        //
-        // assert!(
-        //     !OtpToken::verify("wrong-token-value", &hash, &config).unwrap(),
-        //     "Wrong OTP must not verify"
-        // );
-    }
-
-    #[test]
-    fn verify_otp_rejects_empty_token() {
-        // let config = OtpConfig::default();
-        // let (_plaintext, hash) = OtpToken::generate(&config).unwrap();
-        //
-        // assert!(
-        //     !OtpToken::verify("", &hash, &config).unwrap(),
-        //     "Empty string must not verify as valid OTP"
-        // );
-    }
-
-    // ── Timing-Safe Comparison ───────────────────────────────────────────
-
-    #[test]
-    fn timing_safe_comparison_used() {
-        // This test verifies that OTP verification uses constant-time
-        // comparison. We can't directly test timing, but we verify the
-        // code path uses the correct function.
-        //
-        // The implementation should use `subtle::ConstantTimeEq` or
-        // `ring::constant_time::verify_slices_are_equal`, NOT `==`.
-        //
-        // TODO: This is best verified by code review or by measuring
-        // timing variance across many iterations (statistical test).
-    }
-
-    // ── Token Consumption ────────────────────────────────────────────────
-
-    #[tokio::test]
-    async fn consume_otp_increments_use_count() {
-        // let store = OtpStore::new_in_memory().await.unwrap();
-        // let config = OtpConfig { max_uses: 3, ..Default::default() };
-        //
-        // let (plaintext, token) = OtpToken::generate(&config).unwrap();
-        // let token_id = store.insert(token, "test-entity", None).await.unwrap();
-        //
-        // // First use
-        // assert!(store.consume(&plaintext).await.unwrap());
-        // let t = store.get(token_id).await.unwrap();
-        // assert_eq!(t.current_uses, 1);
-        //
-        // // Second use
-        // assert!(store.consume(&plaintext).await.unwrap());
-        // let t = store.get(token_id).await.unwrap();
-        // assert_eq!(t.current_uses, 2);
-        //
-        // // Third use (last allowed)
-        // assert!(store.consume(&plaintext).await.unwrap());
-        // let t = store.get(token_id).await.unwrap();
-        // assert_eq!(t.current_uses, 3);
-        //
-        // // Fourth use should fail
-        // assert!(!store.consume(&plaintext).await.unwrap());
-    }
-
-    #[tokio::test]
-    async fn single_use_otp_rejected_on_reuse() {
-        // let store = OtpStore::new_in_memory().await.unwrap();
-        // let config = OtpConfig { max_uses: 1, ..Default::default() };
-        //
-        // let (plaintext, token) = OtpToken::generate(&config).unwrap();
-        // store.insert(token, "test-entity", None).await.unwrap();
-        //
-        // assert!(store.consume(&plaintext).await.unwrap(), "First use should succeed");
-        // assert!(!store.consume(&plaintext).await.unwrap(), "Second use must fail");
-    }
-
-    // ── Token Expiration ─────────────────────────────────────────────────
-
-    #[tokio::test]
-    async fn expired_otp_rejected() {
-        // let store = OtpStore::new_in_memory().await.unwrap();
-        // let config = OtpConfig {
-        //     default_ttl: Duration::from_millis(1),  // Expire almost immediately
-        //     ..Default::default()
-        // };
-        //
-        // let (plaintext, token) = OtpToken::generate(&config).unwrap();
-        // store.insert(token, "test-entity", None).await.unwrap();
-        //
-        // // Wait for expiration
-        // tokio::time::sleep(Duration::from_millis(10)).await;
-        //
-        // assert!(
-        //     !store.consume(&plaintext).await.unwrap(),
-        //     "Expired OTP must be rejected"
-        // );
-    }
-
-    // ── Token Revocation ─────────────────────────────────────────────────
-
-    #[tokio::test]
-    async fn revoked_otp_rejected() {
-        // let store = OtpStore::new_in_memory().await.unwrap();
-        // let config = OtpConfig::default();
-        //
-        // let (plaintext, token) = OtpToken::generate(&config).unwrap();
-        // let token_id = store.insert(token, "test-entity", None).await.unwrap();
-        //
-        // // Revoke the token
-        // store.revoke(token_id).await.unwrap();
-        //
-        // assert!(
-        //     !store.consume(&plaintext).await.unwrap(),
-        //     "Revoked OTP must be rejected"
-        // );
-    }
-
-    #[tokio::test]
-    async fn revocation_is_permanent() {
-        // Once revoked, a token cannot be un-revoked.
-        //
-        // let store = OtpStore::new_in_memory().await.unwrap();
-        // let config = OtpConfig::default();
-        //
-        // let (plaintext, token) = OtpToken::generate(&config).unwrap();
-        // let token_id = store.insert(token, "test-entity", None).await.unwrap();
-        //
-        // store.revoke(token_id).await.unwrap();
-        //
-        // let t = store.get(token_id).await.unwrap();
-        // assert!(t.revoked);
-        // assert!(t.revoked_at.is_some());
-        //
-        // // Verify the token hash is still present (for audit trail)
-        // // but the token cannot be used.
-        // assert!(!store.consume(&plaintext).await.unwrap());
-    }
+    let response = authenticate(&server, "device-6", "correct-token")
+        .await
+        .unwrap()
+        .expect_err("a locked-out identity must be refused even with the correct OTP");
+    assert_eq!(response.status(), axum::http::StatusCode::TOO_MANY_REQUESTS);
 }

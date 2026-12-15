@@ -226,15 +226,53 @@ LunaSA Client = {
 
 ## Key Wrapping for /serverkeygen
 
-When `/serverkeygen` is used, kipuka generates a key pair on behalf of the
-client and must return the private key encrypted. The key wrapping mechanism
-depends on the HSM capabilities:
+Set `[hsm].serverkeygen = true` to generate EST subscriber keys inside the
+token. It is off by default: a token configured for CA key protection is not
+automatically put on the enrollment path, because a key-pair generation plus a
+wrap per enrollment is markedly slower on a network HSM than generating in
+software.
 
-| Method | Mechanism | Use Case |
-|--------|-----------|----------|
-| AES Key Wrap | CKM_AES_KEY_WRAP (RFC 3394) | Preferred. Wraps the generated private key with a symmetric AES key. The AES key is then encrypted with the client's public key. |
-| RSA-OAEP | CKM_RSA_PKCS_OAEP | Alternative. Directly wraps the generated private key with the client's RSA public key. Limited by RSA key size. |
-| Software wrap | Synta PKCS#7 EnvelopedData | Fallback when HSM does not support key wrapping. Key is exported from HSM and wrapped in software. Less secure -- HSM extraction policy must allow export. |
+Subscriber keys use their own PKCS#11 template, deliberately distinct from CA
+keys:
+
+| Attribute | CA key | Subscriber key |
+|-----------|--------|----------------|
+| `CKA_TOKEN` | `true` | `false` — session-only, gone at logout |
+| `CKA_SENSITIVE` | `true` | `true` |
+| `CKA_EXTRACTABLE` | `false` (FCS_CKM.1) | `true` — may leave only via `C_WrapKey` |
+
+A subscriber key cannot be non-extractable: EST `/serverkeygen` exists to give
+the key to the client. Rather than relax the CA template, subscriber keys have
+a separate code path (`kipuka_hsm::subscriber`).
+
+| Method | Mechanism | Status |
+|--------|-----------|--------|
+| AES Key Wrap with padding | `CKM_AES_KEY_WRAP_KWP` (RFC 5649) | Implemented. The token generates a session AES-256 key-encryption key, wraps the subscriber private key with it, and the host undoes the wrap to obtain the PKCS#8. |
+| RSA-OAEP | `CKM_RSA_PKCS_OAEP` | Not used. OAEP cannot carry a private key: an RSA-2048 key is ~1200 bytes against an OAEP capacity of ~190. |
+
+### What the HSM does and does not protect here
+
+EST delivers a PKCS#8 private key to the client, so the plaintext must exist in
+host memory for as long as it takes to build the response. This is inherent to
+server-side key generation, not an implementation shortcut. What the token
+provides is that generation — the RNG and the key construction — happens inside
+the validated module, which is what FCS_CKM.1 asks of key generation, and that
+the key is never written to the token's persistent object store and never
+crosses the PKCS#11 boundary in the clear. The unwrapped key is held in
+`Zeroizing` and scrubbed once the response is built.
+
+Post-quantum subscriber keys are refused on this path: no provider in the
+supported set advertises ML-DSA or ML-KEM key-pair generation together with
+wrap-out. They are served by the software path.
+
+### Verification status
+
+The RFC 5649 unwrap is checked in CI against the NIST CAVS KWP-AD vectors. The
+PKCS#11 calls are **not** covered in CI, because Kryoptic requires OpenSSL 3.2
+or later and the build container ships 3.0.13. `tests/hsm_serverkeygen.rs`
+holds an ignored integration test for a real token; run it with
+`KIPUKA_HSM_LIBRARY` set before relying on HSM-backed `/serverkeygen` in a
+deployment.
 
 ## Testing Instructions
 

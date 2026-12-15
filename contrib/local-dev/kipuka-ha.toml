@@ -125,5 +125,7 @@ admin_ca_file = "/etc/kipuka/ca/ca.pem"
 # ── Audit ────────────────────────────────────────────────────────────────
 [audit]
 enabled   = true
-log_path  = "/dev/stdout"
+# Audit records go to the database and to the process log.  A file
+# [audit].log_path is rejected by config validation (the file sink and
+# its rotation settings are unsupported); use the external logging sink.
 log_to_db = true

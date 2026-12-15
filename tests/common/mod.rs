@@ -135,15 +135,10 @@ impl TestServer {
         cas.insert("default".to_string(), ca_state);
 
         // Build OTP store
-        let otp_store = if config.otp.enabled {
-            Some(kipuka_otp::OtpStore::placeholder())
-        } else {
-            None
-        };
 
         let audit = Arc::new(AuditState::new());
 
-        let mut builder = AppStateBuilder::new()
+        let builder = AppStateBuilder::new()
             .config(Arc::new(config))
             .secrets(secrets)
             .db(db)
@@ -152,10 +147,6 @@ impl TestServer {
             .cas(cas)
             .default_ca_id("default".to_string())
             .audit(audit);
-
-        if let Some(otp) = otp_store {
-            builder = builder.otp_store(otp);
-        }
 
         let app_state = builder.build();
         let state = Arc::new(app_state);

@@ -41,9 +41,6 @@ pub struct AppState {
     /// The CA designated as the default for unlabeled EST requests.
     pub default_ca_id: Arc<String>,
 
-    /// OTP store (present when `[otp]` is enabled).
-    pub otp_store: Option<Arc<kipuka_otp::OtpStore>>,
-
     /// HSM context (present when `[hsm]` is configured).
     pub hsm: Option<Arc<kipuka_hsm::HsmContext>>,
 
@@ -285,7 +282,6 @@ pub struct AppStateBuilder {
     db_kind: Option<crate::db::DbKind>,
     cas: Option<Arc<IndexMap<String, Arc<CaState>>>>,
     default_ca_id: Option<Arc<String>>,
-    otp_store: Option<Arc<kipuka_otp::OtpStore>>,
     hsm: Option<Arc<kipuka_hsm::HsmContext>>,
     audit: Option<Arc<AuditState>>,
     failure_tracker: Option<Arc<crate::auth::failure_tracker::FailureTracker>>,
@@ -307,7 +303,6 @@ impl AppStateBuilder {
             db_kind: None,
             cas: None,
             default_ca_id: None,
-            otp_store: None,
             hsm: None,
             audit: None,
             failure_tracker: None,
@@ -351,11 +346,6 @@ impl AppStateBuilder {
 
     pub fn default_ca_id(mut self, id: String) -> Self {
         self.default_ca_id = Some(Arc::new(id));
-        self
-    }
-
-    pub fn otp_store(mut self, store: Arc<kipuka_otp::OtpStore>) -> Self {
-        self.otp_store = Some(store);
         self
     }
 
@@ -428,7 +418,6 @@ impl AppStateBuilder {
             db_kind: self.db_kind.expect("db_kind is required"),
             cas: self.cas.expect("cas is required"),
             default_ca_id: self.default_ca_id.expect("default_ca_id is required"),
-            otp_store: self.otp_store,
             hsm: self.hsm,
             audit: self.audit.expect("audit is required"),
             failure_tracker,

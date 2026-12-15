@@ -1,0 +1,60 @@
+# ── Dogtag PKI CA + KRA for kipuka local development ──────────────────
+#
+# One container that mirrors the single-host layout contrib/beaker/setup.sh
+# provisions: a 389 Directory Server instance and a pki-tomcat instance
+# hosting both the CA and the KRA, all on localhost.
+#
+# That layout is deliberate.  contrib/beaker/pkispawn-ca.cfg and
+# pkispawn-kra.cfg -- the configurations this project already uses and
+# trusts -- both set pki_ds_hostname = localhost and point the KRA's
+# security domain at localhost:8443.  Splitting the directory server and
+# the subsystems into separate containers would mean rewriting those,
+# and getting the security-domain hostname, the SAN on the SSL server
+# certificate and the KRA's join step all consistent across a container
+# network.  Keeping one container reuses configuration that is known to
+# work and leaves exactly one hostname to reason about.
+#
+# Dogtag publishes no documented compose or container deployment for the
+# CA and KRA subsystems -- only for the ACME responder -- so this builds
+# from the distribution packages rather than from an undocumented image.
+#
+# Build and run through compose.dogtag.yaml, not directly.
+# ────────────────────────────────────────────────────────────────────────
+
+FROM quay.io/fedora/fedora:41
+
+# dogtag-pki pulls the CA; the KRA subsystem is a separate package.
+# 389-ds-base provides dscreate for the LDAP backend.  openssl is needed
+# to split the admin PKCS#12 into the PEM pair kipuka reads, and curl to
+# poll the CA's status while the entrypoint waits for it to come up.
+RUN dnf install -y --setopt=install_weak_deps=False \
+        389-ds-base \
+        dogtag-pki \
+        dogtag-pki-kra \
+        openssl \
+        curl \
+        procps-ng \
+        hostname \
+    && dnf clean all \
+    && rm -rf /var/cache/dnf
+
+COPY entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN chmod +x /usr/local/bin/entrypoint.sh
+
+# 8443 is the secure agent/admin port kipuka talks to; 8080 is unsecured
+# and is published only because pkispawn expects it to exist.
+EXPOSE 8443 8080
+
+# Credentials for this test instance.  Overridden from compose; every one
+# of them is a development value and none belongs in a real deployment.
+ENV PKI_INSTANCE=pki-tomcat \
+    PKI_ADMIN_PASSWORD=Secret.123 \
+    PKI_DS_PASSWORD=Secret.123 \
+    PKI_CLIENT_DB_PASSWORD=Secret.123 \
+    PKI_SECURITY_DOMAIN=KIPUKA-TEST \
+    PKI_HTTPS_PORT=8443 \
+    PKI_HTTP_PORT=8080 \
+    PKI_INSTALL_KRA=true \
+    SHARED_DIR=/shared
+
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
