@@ -10,6 +10,9 @@
 - Enforce audit row limits and propagate required-audit failures; reject
   unsupported signing configuration and expose alarm-triggered operation halt.
 - Correct quickstart schema and qualify standards/certification claims.
+- Correct the composite ML-DSA OID sub-arc table so each configured
+  (ML-DSA level, classical algorithm) pair generates the algorithm it names,
+  and settle RSA composites as RSASSA-PSS only.
 
 # Changelog
 
