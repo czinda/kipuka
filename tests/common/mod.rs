@@ -6,6 +6,7 @@
 //! - [`TestClient`] — reqwest client with mTLS and base64 encoding for EST
 //! - Helper functions for CSR generation, OTP provisioning, server readiness
 
+pub mod crmf;
 pub mod pki;
 
 use std::net::SocketAddr;

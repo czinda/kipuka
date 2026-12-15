@@ -706,7 +706,7 @@ pub async fn post_cms_fullcmc(
     for entry in &requests {
         let body_part_id = entry.body_part_id;
 
-        if entry.request_type == 0 {
+        if entry.kind == crate::ca::protocol::CmcRequestKind::Pkcs10 {
             crate::auth::enroll_authz::authorize_csr_der(
                 &entry.der,
                 identity,
@@ -724,7 +724,7 @@ pub async fn post_cms_fullcmc(
                 }
             }
         } else {
-            tracing::warn!(body_part_id, request_type = ?entry.request_type, "CMS fullcmc: unsupported request type (only PKCS#10 supported)");
+            tracing::warn!(body_part_id, request_kind = ?entry.kind, "CMS fullcmc: only PKCS#10 is supported on this route");
             failed_body_part_ids.push(body_part_id);
         }
     }

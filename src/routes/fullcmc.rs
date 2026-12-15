@@ -29,6 +29,53 @@ use crate::routes::LabelExtractor;
 use crate::routes::est::{content_types, decode_est_base64, encode_est_base64};
 use crate::state::AppState;
 
+/// Classify an issuance failure as the CMC failure it is.
+///
+/// RFC 5272 Section 6.1.4 defines `CMCFailInfo` so a requester learns
+/// whether to fix their request or to retry it unchanged.
+/// [`IssuanceError::is_client_error`] already draws that line for
+/// HTTP/CoAP, and this keeps the CMC answer on the same side of it.
+///
+/// kipuka does not carry "proof of possession failed" as a distinct
+/// error — both the PKCS#10 and the CRMF checks report
+/// [`IssuanceError::InvalidCsr`] — so a failed proof is reported as
+/// `badRequest` rather than `popFailed`.  That is the weaker of the two
+/// true statements, and it keeps the status a 400 (a malformed request)
+/// rather than the 403 `popFailed` carries, which would read as an
+/// authentication failure.
+fn cmc_fail_info_for(error: &crate::ca::issue::IssuanceError) -> CMCFailInfo {
+    use crate::ca::issue::IssuanceError;
+
+    match error {
+        IssuanceError::KeyTooSmall { .. } | IssuanceError::AlgorithmNotAllowed { .. } => {
+            CMCFailInfo::BadAlg
+        }
+        IssuanceError::InvalidCsr(_) | IssuanceError::ProhibitedDnAttribute { .. } => {
+            CMCFailInfo::BadRequest
+        }
+        // Signing, storage and profile configuration are the server's own:
+        // the requester can send the same bytes again once it is fixed.
+        IssuanceError::SigningError(_)
+        | IssuanceError::StorageError(_)
+        | IssuanceError::MissingExtension(_)
+        | IssuanceError::ValidityTooLong { .. }
+        | IssuanceError::UnknownProfile(_) => CMCFailInfo::InternalCaError,
+    }
+}
+
+/// The distinct `CMCFailInfo` values in `failures`, in first-seen order.
+///
+/// `CMCFailInfo` is neither `Hash` nor `Ord`, so this cannot be a set.
+fn distinct_fail_infos(failures: &[(u32, CMCFailInfo)]) -> Vec<CMCFailInfo> {
+    let mut seen: Vec<CMCFailInfo> = Vec::new();
+    for (_, fail_info) in failures {
+        if !seen.contains(fail_info) {
+            seen.push(*fail_info);
+        }
+    }
+    seen
+}
+
 /// Map a `CMCFailInfo` to a `KipukaError`.
 ///
 /// Uses `CMCFailInfo::http_status()` to determine the HTTP status code,
@@ -70,12 +117,26 @@ fn cmc_fail_to_error(fail: CMCFailInfo, detail: &str) -> KipukaError {
 /// | Status         | `200 OK`                                     |
 /// | Content-Type   | `application/pkcs7-mime; smime-type=CMC-response` |
 ///
+/// # Request body parts
+///
+/// Both `TaggedRequest` alternatives RFC 5272 Section 3.2.1 defines for
+/// enrollment are accepted: `tcr [0]` (PKCS#10) and `crm [1]` (CRMF,
+/// RFC 4211).  A CRMF body part must carry a signature proof of
+/// possession; `raVerified` is refused, because an RA's assertion is not
+/// evidence that the requester holds the private key.  Both are
+/// authorized against the label's policy before anything is signed.
+///
 /// # Errors
 ///
-/// - `400 Bad Request` — malformed CMC request
+/// - `400 Bad Request` — malformed CMC request, or every body part
+///   failed for a reason the requester caused
 /// - `401 Unauthorized` — authentication failed
-/// - `403 Forbidden` — signer lacks id-kp-cmcRA EKU
+/// - `403 Forbidden` — signer lacks id-kp-cmcRA EKU, or the requested
+///   names are not authorized for the authenticated identity
 /// - `500 Internal Server Error` — CA backend error
+///
+/// A request with a mix of issued and failed body parts is `200 OK`; the
+/// PKIResponse carries each body part's own `CMCFailInfo`.
 pub async fn post_fullcmc(
     auth: EstAuth,
     label: LabelExtractor,
@@ -256,9 +317,10 @@ pub async fn post_fullcmc(
 
     // Step 4: Process each certification request.
     //
-    // The direct signing path iterates PKCS#10 CSRs and issues certificates
-    // using the same `issue_certificate()` function as simpleenroll.
-    // CRMF requests are not yet supported for direct signing.
+    // A PKCS#10 body part reaches the same `issue_certificate()` as
+    // /simpleenroll; a CRMF body part reaches `issue_crmf_certificate()`,
+    // which verifies its proof of possession and then joins the same
+    // chokepoint (`issue_verified_request`).
     let ca_cfg = state
         .config
         .cas
@@ -278,34 +340,72 @@ pub async fn post_fullcmc(
 
     let mut issued_certs: Vec<Vec<u8>> = Vec::new();
     let mut body_part_ids: Vec<u32> = Vec::new();
-    let mut failed_body_part_ids: Vec<u32> = Vec::new();
+    let mut failures: Vec<(u32, CMCFailInfo)> = Vec::new();
 
     let requests = crate::ca::protocol::cmc_requests(&pki_data)?;
     for entry in &requests {
         let body_part_id = entry.body_part_id;
 
-        if entry.request_type == 0 {
-            crate::auth::enroll_authz::authorize_csr_der(
-                &entry.der,
-                identity,
-                &label.enroll_policy(),
-            )
-            .map_err(KipukaError::Forbidden)?;
-            match crate::ca::issue::issue_certificate(
-                &entry.der,
-                &profile,
-                &ca.cert_der,
-                resolved_key.as_signing_key(),
-                &ca.hash_algorithm,
-                ca.ocsp_url.as_deref(),
-                ca.crl_url.as_deref(),
-            ) {
+        // Both alternatives are authorized against the same policy before
+        // anything is signed: a CRMF body part that skipped this would be
+        // a way around the name binding the PKCS#10 one is held to.
+        // RFC 4211 proof of possession is checked inside
+        // `issue_crmf_certificate`, and `raVerified` is not accepted in
+        // its place — an RA signature is not evidence that the requester
+        // holds the private key.
+        let issued = match entry.kind {
+            crate::ca::protocol::CmcRequestKind::Pkcs10 => {
+                crate::auth::enroll_authz::authorize_csr_der(
+                    &entry.der,
+                    identity,
+                    &label.enroll_policy(),
+                )
+                .map_err(KipukaError::Forbidden)?;
+                crate::ca::issue::issue_certificate(
+                    &entry.der,
+                    &profile,
+                    &ca.cert_der,
+                    resolved_key.as_signing_key(),
+                    &ca.hash_algorithm,
+                    ca.ocsp_url.as_deref(),
+                    ca.crl_url.as_deref(),
+                )
+            }
+            crate::ca::protocol::CmcRequestKind::Crmf => {
+                match synta_certificate::crmf_types::CertReqMsg::from_der(&entry.der) {
+                    Ok(request) => {
+                        crate::auth::enroll_authz::authorize_cert_template(
+                            &request.cert_req.cert_template,
+                            identity,
+                            &label.enroll_policy(),
+                        )
+                        .map_err(KipukaError::Forbidden)?;
+                        crate::ca::issue::issue_crmf_certificate(
+                            &request,
+                            &profile,
+                            &ca.cert_der,
+                            resolved_key.as_signing_key(),
+                            &ca.hash_algorithm,
+                            ca.ocsp_url.as_deref(),
+                            ca.crl_url.as_deref(),
+                        )
+                    }
+                    Err(e) => Err(crate::ca::issue::IssuanceError::InvalidCsr(format!(
+                        "CRMF CertReqMsg parse failed: {e}"
+                    ))),
+                }
+            }
+        };
+
+        {
+            match issued {
                 Ok(result) => {
                     tracing::info!(
                         body_part_id,
                         serial = %result.serial_number,
                         subject = %result.subject_dn,
-                        "CMC: certificate issued for PKCS#10 request"
+                        request_kind = ?entry.kind,
+                        "CMC: certificate issued"
                     );
 
                     let serial = &result.serial_number;
@@ -341,7 +441,7 @@ pub async fn post_fullcmc(
                         }
                         Err(e) => {
                             tracing::error!(error = %e, serial = %serial, "failed to store CMC-issued certificate in DB");
-                            failed_body_part_ids.push(body_part_id);
+                            failures.push((body_part_id, CMCFailInfo::InternalCaError));
                             state.record_audit_event(
                                 "fullcmc_db_error",
                                 &format!("ca_id={ca_id}, serial={serial}, error={e}"),
@@ -350,21 +450,19 @@ pub async fn post_fullcmc(
                     }
                 }
                 Err(e) => {
-                    tracing::error!(body_part_id, error = %e, "CMC: certificate issuance failed");
-                    failed_body_part_ids.push(body_part_id);
+                    let fail_info = cmc_fail_info_for(&e);
+                    if e.is_client_error() {
+                        tracing::warn!(body_part_id, error = %e, ?fail_info, "CMC: request rejected");
+                    } else {
+                        tracing::error!(body_part_id, error = %e, ?fail_info, "CMC: certificate issuance failed");
+                    }
+                    failures.push((body_part_id, fail_info));
                     state.record_audit_event(
                         "fullcmc_request_failed",
-                        &format!("ca_id={ca_id}, identity={identity}, body_part_id={body_part_id}, error={e}"),
+                        &format!("ca_id={ca_id}, identity={identity}, body_part_id={body_part_id}, fail_info={fail_info:?}, error={e}"),
                     ).await;
                 }
             }
-        } else {
-            tracing::warn!(body_part_id, request_type = ?entry.request_type, "CMC: non-PKCS#10 requests not yet supported");
-            failed_body_part_ids.push(body_part_id);
-            state.record_audit_event(
-                "fullcmc_request_failed",
-                &format!("ca_id={ca_id}, identity={identity}, body_part_id={body_part_id}, reason=unsupported request type {:?}", entry.request_type),
-            ).await;
         }
     }
 
@@ -377,12 +475,19 @@ pub async fn post_fullcmc(
             .map_err(|e| KipukaError::Ca(format!("CMC response builder failed (status): {e}")))?;
     }
 
-    if !failed_body_part_ids.is_empty() {
-        resp_builder = resp_builder
-            .add_failed(&failed_body_part_ids, CMCFailInfo::InternalCaError)
-            .map_err(|e| {
-                KipukaError::Ca(format!("CMC response builder failed (failed status): {e}"))
-            })?;
+    // RFC 5272 Section 6.1.4: each failed body part reports *why* it failed.
+    // Reporting a client's malformed request as `internalCAError` tells the
+    // requester to retry unchanged and blames the CA for their own input, so
+    // failures are grouped by their own CMCFailInfo.
+    for fail_info in distinct_fail_infos(&failures) {
+        let ids: Vec<u32> = failures
+            .iter()
+            .filter(|(_, f)| *f == fail_info)
+            .map(|(id, _)| *id)
+            .collect();
+        resp_builder = resp_builder.add_failed(&ids, fail_info).map_err(|e| {
+            KipukaError::Ca(format!("CMC response builder failed (failed status): {e}"))
+        })?;
     }
 
     // Echo the sender nonce as recipient nonce per RFC 5272 §6.6.
@@ -421,8 +526,17 @@ pub async fn post_fullcmc(
     // Step 6: Encode the response as base64.
     let body = encode_est_base64(&pki_response_der);
 
-    let status_code = if body_part_ids.is_empty() && !failed_body_part_ids.is_empty() {
-        StatusCode::INTERNAL_SERVER_ERROR
+    // When every body part failed, the HTTP status follows the failures
+    // themselves: a request kipuka could not act on is a 4xx, and only a
+    // server-side fault is a 5xx.  A partial success stays 200 — the
+    // PKIResponse carries the per-body-part detail.
+    let status_code = if body_part_ids.is_empty() && !failures.is_empty() {
+        let worst = failures
+            .iter()
+            .map(|(_, fail_info)| fail_info.http_status())
+            .max()
+            .unwrap_or(500);
+        StatusCode::from_u16(worst).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
     } else {
         StatusCode::OK
     };
@@ -436,7 +550,7 @@ pub async fn post_fullcmc(
         HeaderValue::from_static(content_types::TRANSFER_ENCODING_BASE64),
     );
 
-    let audit_event = if failed_body_part_ids.is_empty() {
+    let audit_event = if failures.is_empty() {
         "fullcmc_success"
     } else if body_part_ids.is_empty() {
         "fullcmc_failed"
@@ -452,7 +566,7 @@ pub async fn post_fullcmc(
                 transaction_id,
                 pki_data.req_sequence.len(),
                 issued_certs.len(),
-                failed_body_part_ids.len()
+                failures.len()
             ),
         )
         .await;
@@ -464,6 +578,71 @@ pub async fn post_fullcmc(
 mod tests {
     use super::*;
     use synta_cmc::status::CMCFailInfo;
+
+    /// Every `IssuanceError` must land on the same side of the
+    /// client/server line in CMC as it does in HTTP.
+    ///
+    /// The two disagreed before: every failed body part was reported as
+    /// `internalCAError`, so a client whose request kipuka refused was
+    /// told the CA had broken and to retry the same bytes.
+    #[test]
+    fn cmc_fail_info_agrees_with_the_client_error_classification() {
+        use crate::ca::issue::IssuanceError;
+
+        let cases = [
+            IssuanceError::InvalidCsr("bad self-signature".into()),
+            IssuanceError::KeyTooSmall {
+                algorithm: "RSA".into(),
+                bits: 1024,
+                min_bits: 2048,
+            },
+            IssuanceError::AlgorithmNotAllowed {
+                algorithm: "RSA".into(),
+                profile: "default".into(),
+            },
+            IssuanceError::ProhibitedDnAttribute {
+                oid: "2.5.4.5".into(),
+                name: "serialNumber".into(),
+            },
+            IssuanceError::SigningError("hsm offline".into()),
+            IssuanceError::StorageError("disk full".into()),
+            IssuanceError::MissingExtension("keyUsage".into()),
+            IssuanceError::ValidityTooLong {
+                requested_days: 1000,
+                max_days: 398,
+            },
+            IssuanceError::UnknownProfile("nope".into()),
+        ];
+
+        for error in cases {
+            let fail_info = cmc_fail_info_for(&error);
+            let is_client_fail = fail_info.http_status() < 500;
+            assert_eq!(
+                is_client_fail,
+                error.is_client_error(),
+                "{error} maps to {fail_info:?} (HTTP {}), which disagrees with \
+                 is_client_error() = {}",
+                fail_info.http_status(),
+                error.is_client_error(),
+            );
+        }
+    }
+
+    #[test]
+    fn failures_are_grouped_by_reason() {
+        let failures = [
+            (1, CMCFailInfo::BadRequest),
+            (2, CMCFailInfo::InternalCaError),
+            (3, CMCFailInfo::BadRequest),
+        ];
+
+        // One add_failed call per reason, in first-seen order, so each
+        // body part is reported under the reason it actually failed for.
+        assert_eq!(
+            distinct_fail_infos(&failures),
+            vec![CMCFailInfo::BadRequest, CMCFailInfo::InternalCaError],
+        );
+    }
 
     #[test]
     fn cmc_fail_bad_request_maps_to_400() {
