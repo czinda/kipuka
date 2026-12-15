@@ -194,13 +194,13 @@ Both matter to a buyer betting their PKI on you.
 **"Is this production-ready?"**
 > The enrollment, authentication, proof-of-possession, and audit capabilities
 > you saw are implemented and exercised. High-availability, HSM-mode
-> enforcement, and several transports are on the roadmap (issues #9–#26). We'd
+> enforcement, and several transports are on the roadmap (issues #5–#22). We'd
 > scope a pilot against your specific requirements.
 
 **"Does it work with our HSM?"**
 > kipuka integrates with PKCS#11 HSMs for CA key protection (Entrust, Utimaco,
 > Thales, Kryoptic). Note: kipuka does not itself *assert* FIPS mode — that
-> depends on a FIPS-validated token (tracking #18). Happy to go deeper offline.
+> depends on a FIPS-validated token (tracking #14). Happy to go deeper offline.
 
 **"What database does it use?"**
 > SQLite, PostgreSQL, or MariaDB via a common driver. This demo uses SQLite for
@@ -213,7 +213,7 @@ Both matter to a buyer betting their PKI on you.
 
 **"Post-quantum?"**
 > The algorithm OIDs and CMS plumbing exist in the tree, but PQC *issuance* is
-> not wired at runtime yet (tracking #17). On the roadmap, not in today's build.
+> not wired at runtime yet (tracking #13). On the roadmap, not in today's build.
 
 **"Is this a Red Hat product?"**
 > kipuka is an EST server built on the Synta ASN.1/X.509 library. Position per
