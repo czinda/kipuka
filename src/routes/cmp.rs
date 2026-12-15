@@ -1005,6 +1005,43 @@ async fn process_enrollment_request(
         "CMP {}: extracted certificate request template", req_type,
     );
 
+    // ── Enrollment authorization (NIAP CA PP FDP_ACF.1) ────────────────────
+    //
+    // Bind the authenticated sender to the names the template requests. This
+    // route previously reached `issue_crmf_certificate` with no authorization
+    // call at all, while every EST route called `authorize_csr`. Issuance
+    // copies the requested subjectAltName into the certificate on the stated
+    // precondition that the route authorized it (`ca::issue`, the SAN
+    // allowlist), so without this a CMP client could obtain a certificate for
+    // any CN and any dNSName SAN.
+    //
+    // CMP carries no label in its path, so the default (unlabeled) policy
+    // applies — a no-op unless the operator configures `require_cn_match`,
+    // `require_san_match` or a `permitted_*` allowlist on it. For
+    // MAC-protected messages `sender` is the shared-secret reference number
+    // rather than a DN, so identity binding cannot be satisfied by such a
+    // requester; see `authorize_cert_template`.
+    {
+        let label = crate::routes::LabelExtractor::resolve(state, None)?;
+        let policy = label.enroll_policy();
+        if let Err(reason) = crate::auth::enroll_authz::authorize_cert_template(
+            cert_template,
+            &cmp_req.sender,
+            &policy,
+        ) {
+            tracing::warn!(
+                identity = %cmp_req.sender,
+                request_type = %req_type,
+                reason = %reason,
+                "CMP enrollment rejected: template not authorized for sender"
+            );
+            return Err(KipukaError::Forbidden(format!(
+                "enrollment not authorized: {reason}"
+            )));
+        }
+        tracing::debug!("CMP enrollment authorization passed");
+    }
+
     // Select the default CA for enrollment.
     let ca_id = state
         .config

@@ -51,7 +51,6 @@ pub struct AuditConfig {
     #[serde(default = "bool_true")]
     pub enabled: bool,
 
-
     /// Enable keyed (HMAC) integrity protection of the audit hash chain.
     ///
     /// Every audit row stores `record_hash = H(prev_hash || record_bytes)`,
