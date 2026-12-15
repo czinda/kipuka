@@ -12,6 +12,24 @@
 # the sources change.  Nothing else about the profile changes — the same
 # configs, volumes and ports apply.
 #
+# ── Disk ───────────────────────────────────────────────────────────────
+#
+# On macOS these builds run inside the podman machine's virtual disk, not
+# on the host's free space, and the default machine is small.  A release
+# build of kipuka plus the Kryoptic builder stage (a full Rust release
+# build of its own) needs room; when the disk fills, the failure surfaces
+# as a compiler abort or "No space left on device" partway through dpkg,
+# neither of which names disk as the cause.  Check and grow it with:
+#
+#   podman system df
+#   podman machine stop
+#   podman machine set --disk-size 120   # grow only; podman cannot shrink
+#   podman machine start
+#
+# The --profile sskg target needs no Kryoptic build at all and is much
+# lighter; use it to exercise server-side key generation in software
+# before taking on the HSM profile.
+#
 # Verify afterwards:
 #   contrib/verify/verify-serverkeygen.sh
 # ────────────────────────────────────────────────────────────────────────
