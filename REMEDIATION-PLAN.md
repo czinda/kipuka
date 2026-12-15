@@ -15,8 +15,16 @@ re-verified against the tree, including the ones the planning passes got wrong.
 |---|---|
 | `cargo check --all-features --all-targets` | clean *(requires `libkrb5-dev`; see §6.7)* |
 | `cargo clippy --workspace --locked --all-features --all-targets -- -D warnings` | clean |
-| `cargo test --workspace --locked --all-features` | **264 passed, 0 failed, 51 ignored** |
-| `cargo test --workspace -- --list` | 534 test cases, 66 `#[ignore]`d |
+| `cargo test --workspace --locked --all-features` | **468 passed, 0 failed, 66 ignored** |
+| `cargo test --workspace -- --list` | 534 collected test cases |
+
+Of the 66 ignored: 63 unit/integration cases and 3 doc-tests. The tree carries 64
+`#[ignore]` attributes (62 in `tests/`, 2 in `crates/`), of which **45 carry the single stale
+reason `"stub: requires full server wiring"`**; the other 19 give honest reasons (PKCS#11
+hardware, OpenSSL 3.5+, transport). `cargo doc` additionally reports four pre-existing broken
+intra-doc links (`src/auth/cms_auth.rs:650`, `src/auth/gssapi.rs:515`,
+`src/routes/serverkeygen.rs:675`, `src/ca/issue.rs:752`) and one unclosed HTML tag — not in
+scope here, but the crate publishes `cargo doc` to kipuka.dev.
 
 The tree is lint-clean and green. Nothing must be repaired before work can start. The
 problems are (a) three defects with security or data-integrity consequences, (b) advertised
@@ -198,7 +206,8 @@ Recorded so the plan is not built on them.
 | "PoP is enforced at the `issue_certificate` chokepoint, so every path inherits it" | The real chokepoint is **`issue_verified_request`** (`src/ca/issue.rs:461`), with two callers: `issue_certificate:449` and `issue_crmf_certificate:1282`. Anything added to `issue_certificate` is bypassed by every CMP CRMF request. |
 | "Seven audit config fields exist only to be rejected" | Wrong twice. `signed`/`integrity_key` are **implemented** (HMAC-SHA256 hash chain, `src/audit/mod.rs:248-266`); the five rotation fields drive a **live file-mutating task** (§1.1). |
 | "No tamper-evident chain is claimed" | An unkeyed SHA-256 chain is always active; `signed = true` upgrades it to HMAC. `docs/support-boundaries.md` understates what exists. |
-| "42 ignored tests pass today" | True but misleading: ~19 pass **vacuously** (`if status.is_success()` guards, `assert!(a || b)` tautologies, silent self-skips). 45 carry the stale reason, not 62 — the other 17 are honestly ignored. |
+| "42 ignored tests pass today" | True but misleading: ~19 pass **vacuously** (`if status.is_success()` guards, `assert!(a || b)` tautologies, silent self-skips). |
+| "264 passed, 51 ignored" (my own §0 baseline, now corrected) | **Wrong.** A clean `cargo test --workspace --locked --all-features` reports **468 passed, 0 failed, 66 ignored** across 43 result lines. The earlier figure undercounted the workspace crates' own unit tests. Of 64 `#[ignore]` attributes, 45 carry the stale reason — not 62, and not 17 honest ones but **19**. |
 | "HSM PQC unreachable via the static vendor tables" | Right about the library API, wrong about the server: `HsmKeyPair::generate` has **no callers**. The server dies at §1.3 instead. |
 | "CNSA delegated to synta-x509-verification" (from CLAUDE.md) | Dangling reference. `PolicyDefinition::new_server_cnsa()` is named in synta's own comments; `grep` returns zero hits. Implement here. |
 | "EST-coaps is plaintext; DTLS not implemented (#9)" | **Backwards.** DTLS is real and mandatory: OpenSSL `SslMethod::dtls()` (`crates/kipuka-coap/src/dtls.rs:339`), `FAIL_IF_NO_PEER_CERT` (`:361`), DTLS 1.2 floor (`:364`), and `encrypt()` refuses to write before the handshake completes (`:510-512`). **There is no plaintext datapath.** What is missing is a test: `DtlsContext::new` is called only at `server.rs:1419` and in a doc example. |
@@ -297,7 +306,7 @@ Two defects mean **no certificate has ever been issued over HTTP in this suite**
 | W2 | `TestClient::provision_otp` using `entity_id`/`token`; replace every call site | 2 |
 | W3 | The three real failures (two are test bugs: `{"reason": "keyCompromise"}` vs `u32`; non-integer OTP id vs `i64`) | 1.5 |
 | W4 | **Tighten the vacuous assertions.** The actual deliverable. | 3 |
-| W5 | Remove the 45 stale ignores; leave the 17 honest ones | 0.5 |
+| W5 | Remove the 45 stale ignores; leave the 19 honest ones | 0.5 |
 | W6 | Delete the dead stub files (§4) | 1 |
 | W7 | Write 2 CoAP tests worth having: block-wise reassembly, HTTP↔CoAP status mapping | 4 |
 | W8 | Fix the PQC gate (probe the **linked library**, not the `openssl` CLI); delete the three "ML-KEM" tests that send RSA CSRs | 2 |

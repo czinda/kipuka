@@ -332,9 +332,11 @@ impl DtlsContext {
     /// * `key_pem` - PEM-encoded server private key.
     /// * `ca_pem` - PEM-encoded CA certificate for verifying client certificates.
     ///
-    /// The context is configured to request (but not require) a client certificate
-    /// during the DTLS handshake. EST operations that need mTLS authentication
-    /// should check `DtlsConnection::client_cert()` after the handshake completes.
+    /// The context **requires** a client certificate: `SslVerifyMode::PEER |
+    /// FAIL_IF_NO_PEER_CERT` is set below, so a peer that presents none fails
+    /// the handshake rather than reaching any EST handler. The minimum protocol
+    /// version is DTLS 1.2. EST operations read the verified peer certificate
+    /// with `DtlsConnection::client_cert()` after the handshake completes.
     pub fn new(cert_pem: &[u8], key_pem: &[u8], ca_pem: &[u8]) -> Result<Self, CoapError> {
         let mut ctx_builder = SslContext::builder(SslMethod::dtls())
             .map_err(|e| CoapError::DtlsError(format!("Failed to create DTLS context: {e}")))?;
@@ -357,8 +359,8 @@ impl DtlsContext {
             .check_private_key()
             .map_err(|e| CoapError::DtlsError(format!("Server certificate/key mismatch: {e}")))?;
 
-        // Request client certificate but do not require it — EST operations
-        // that need mTLS will check the certificate after handshake.
+        // Require a client certificate: a peer presenting none fails the
+        // handshake, so no unauthenticated datagram reaches an EST handler.
         ctx_builder.set_verify(SslVerifyMode::PEER | SslVerifyMode::FAIL_IF_NO_PEER_CERT);
         ctx_builder
             .set_min_proto_version(Some(openssl::ssl::SslVersion::DTLS1_2))
