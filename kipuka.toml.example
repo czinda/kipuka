@@ -11,6 +11,21 @@ cert_file = "/etc/kipuka/tls/server.pem"
 key_file = "/etc/kipuka/tls/server.key"
 ca_file = "/etc/kipuka/tls/client-ca-bundle.pem"
 
+# OCSP stapling for the server's own certificate (RFC 6066 section 8).
+# Required when server.pem carries the TLS Feature Extension with
+# status_request (must-staple, RFC 7633): the server refuses to start
+# with such a certificate while this is disabled, because compliant
+# clients abort every handshake that arrives without a staple.
+# [tls.ocsp_stapling]
+# enabled = true
+# Omit responder_url to use the OCSP responder named in the
+# certificate's Authority Information Access extension.
+# responder_url = "http://ocsp.example.com/"
+# refresh_interval_secs = 14400
+# soft_fail = false refuses to start if the first fetch fails, and stops
+# stapling a cached response once its nextUpdate has passed.
+# soft_fail = true
+
 [database]
 # Create /var/lib/kipuka with ownership allowing the server to write.
 url = "sqlite:///var/lib/kipuka/kipuka.db?mode=rwc"

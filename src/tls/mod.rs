@@ -22,8 +22,18 @@
 //! If the server's TLS certificate contains the TLS Feature Extension
 //! (OID 1.3.6.1.5.5.7.1.24, value `status_request(5)`), the server MUST
 //! provide a stapled OCSP response.  Compliant clients abort the handshake
-//! if no response is stapled.  The [`OcspStapler`] background task handles
-//! periodic refresh of the stapled response.
+//! if no response is stapled, so [`build_tls_endpoint`] refuses to build a
+//! listener for such a certificate while `[tls.ocsp_stapling]` is
+//! disabled — the fault is reported at startup rather than as every
+//! handshake failing.
+//!
+//! ## How a response reaches the handshake
+//!
+//! rustls carries the staple inside the `CertifiedKey` its certificate
+//! resolver returns.  Both key paths — PKCS#11 and PEM — therefore go
+//! through [`StaplingCertResolver`], and [`OcspStapler`] publishes each
+//! refreshed response into it.  A response held anywhere else is never
+//! stapled, however well it was fetched.
 
 use std::io::BufReader;
 use std::sync::Arc;
@@ -31,7 +41,6 @@ use std::time::Duration;
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::sign::CertifiedKey;
-use tokio::sync::RwLock;
 use tokio_rustls::TlsAcceptor;
 use tracing::{debug, error, info, warn};
 
@@ -40,18 +49,101 @@ use crate::error::KipukaError;
 
 mod client_verifier;
 
-/// Build a `TlsAcceptor` from the Kipuka TLS configuration.
+/// A configured TLS listener and the pieces that keep it current.
+pub struct TlsEndpoint {
+    /// The acceptor to serve connections with.
+    pub acceptor: TlsAcceptor,
+
+    /// The OCSP stapler to run as a background task, when
+    /// `[tls.ocsp_stapling].enabled` is set.
+    ///
+    /// Nothing staples unless this is spawned: the response reaches
+    /// rustls only through the resolver the stapler publishes to.
+    pub stapler: Option<OcspStapler>,
+
+    /// The resolver `acceptor` consults on every handshake.
+    ///
+    /// The stapler holds the same resolver; this handle lets a caller
+    /// read back the staple the listener is actually serving.
+    pub resolver: Arc<StaplingCertResolver>,
+}
+
+/// Build a TLS listener from the Kipuka TLS configuration.
 ///
 /// When `hsm` is `Some` and `tls.key_file` starts with `pkcs11:`, the
 /// TLS server key is backed by the HSM — all handshake signatures are
 /// performed via PKCS#11 `C_Sign` and the private key never leaves the
 /// HSM boundary.
+///
+/// # Errors
+///
+/// Besides the usual certificate and key faults, this refuses a
+/// configuration whose server certificate asserts must-staple
+/// (RFC 7633) while `[tls.ocsp_stapling]` is disabled: such a server
+/// would complete no handshake with a compliant client, so failing at
+/// startup reports the fault where an operator can see it.
+pub fn build_tls_endpoint(
+    config: &TlsConfig,
+    hsm: Option<&Arc<kipuka_hsm::HsmContext>>,
+) -> Result<TlsEndpoint, KipukaError> {
+    let (server_config, resolver, chain) = build_server_config(config, hsm)?;
+
+    let leaf = chain
+        .first()
+        .ok_or_else(|| KipukaError::Tls("empty TLS certificate chain".into()))?;
+
+    let must_staple = must_staple_requirement(leaf.as_ref())?;
+    if must_staple == MustStaple::Required && !config.ocsp_stapling.enabled {
+        return Err(KipukaError::Tls(
+            "TLS certificate asserts must-staple (RFC 7633 TLS Feature Extension, \
+             status_request) but [tls.ocsp_stapling] is disabled; compliant clients \
+             will abort every handshake"
+                .into(),
+        ));
+    }
+
+    let resolver_handle = Arc::clone(&resolver);
+    let stapler = if config.ocsp_stapling.enabled {
+        if must_staple == MustStaple::NotRequired {
+            debug!("OCSP stapling enabled for a certificate that does not assert must-staple");
+        }
+        Some(OcspStapler::new(
+            config.ocsp_stapling.clone(),
+            leaf.as_ref().to_vec(),
+            chain.get(1).map(|issuer| issuer.as_ref().to_vec()),
+            resolver,
+        ))
+    } else {
+        None
+    };
+
+    Ok(TlsEndpoint {
+        acceptor: TlsAcceptor::from(Arc::new(server_config)),
+        stapler,
+        resolver: resolver_handle,
+    })
+}
+
+/// Build a `TlsAcceptor` with no OCSP stapling.
+///
+/// # Errors
+///
+/// Refuses a configuration with `[tls.ocsp_stapling].enabled`: there
+/// would be no stapler to run, and a silently unstapled listener is the
+/// defect this signature exists to rule out.  Use
+/// [`build_tls_endpoint`] instead.
 pub fn build_tls_acceptor(
     config: &TlsConfig,
     hsm: Option<&Arc<kipuka_hsm::HsmContext>>,
 ) -> Result<TlsAcceptor, KipukaError> {
-    let server_config = build_server_config(config, hsm)?;
-    Ok(TlsAcceptor::from(Arc::new(server_config)))
+    if config.ocsp_stapling.enabled {
+        return Err(KipukaError::Tls(
+            "[tls.ocsp_stapling] is enabled; build_tls_endpoint is required so the \
+             stapler can be run"
+                .into(),
+        ));
+    }
+    Ok(build_tls_endpoint(config, hsm)?.acceptor)
 }
 
 /// Derive the dedicated admin listener's authentication independently of EST.
@@ -68,10 +160,21 @@ pub fn admin_listener_config(est: &TlsConfig, admin: &crate::config::AdminConfig
 }
 
 /// Build a `rustls::ServerConfig` from the Kipuka TLS configuration.
+///
+/// Returns the config, the resolver that serves (and can restaple) the
+/// certificate, and the chain that was loaded.
+#[allow(clippy::type_complexity)]
 fn build_server_config(
     config: &TlsConfig,
     hsm: Option<&Arc<kipuka_hsm::HsmContext>>,
-) -> Result<rustls::ServerConfig, KipukaError> {
+) -> Result<
+    (
+        rustls::ServerConfig,
+        Arc<StaplingCertResolver>,
+        Vec<CertificateDer<'static>>,
+    ),
+    KipukaError,
+> {
     let cert_chain = load_cert_chain(&config.cert_file)?;
 
     // ── Configure TLS protocol versions (FTP_TRP.1: TLS 1.2+) ───────────
@@ -94,7 +197,10 @@ fn build_server_config(
     };
 
     // ── Load key: PKCS#11 HSM or PEM file ────────────────────────────────
-    let server_config = if config.key_file.starts_with("pkcs11:") {
+    //
+    // Both paths end at the same resolver, so the stapled response the
+    // refresh task publishes reaches the handshake either way.
+    let signing_key: Arc<dyn rustls::sign::SigningKey> = if config.key_file.starts_with("pkcs11:") {
         let hsm_ctx = hsm.ok_or_else(|| {
             KipukaError::Tls("tls.key_file is a pkcs11: URI but [hsm] is not configured".into())
         })?;
@@ -120,31 +226,106 @@ fn build_server_config(
         kipuka_hsm::rustls_signer::verify_tls_key(hsm_ctx, &key_label, cert_chain[0].as_ref())
             .map_err(|e| KipukaError::Tls(format!("HSM TLS key validation: {e}")))?;
 
-        let signing_key =
-            kipuka_hsm::Pkcs11SigningKey::new(Arc::clone(hsm_ctx), key_label, algorithm);
-
-        let certified_key = CertifiedKey::new(cert_chain, Arc::new(signing_key));
-        with_client_auth.with_cert_resolver(Arc::new(SingleCertResolver(Arc::new(certified_key))))
+        Arc::new(kipuka_hsm::Pkcs11SigningKey::new(
+            Arc::clone(hsm_ctx),
+            key_label,
+            algorithm,
+        ))
     } else {
         let private_key = load_private_key(&config.key_file)?;
-        with_client_auth
-            .with_single_cert(cert_chain, private_key)
-            .map_err(|e| KipukaError::Tls(format!("server cert config: {e}")))?
+        rustls::crypto::ring::sign::any_supported_type(&private_key)
+            .map_err(|e| KipukaError::Tls(format!("server key: {e}")))?
     };
 
-    Ok(server_config)
+    let resolver = Arc::new(StaplingCertResolver::new(cert_chain.clone(), signing_key));
+    resolver.check_keys_match()?;
+    let server_config = with_client_auth
+        .with_cert_resolver(Arc::clone(&resolver) as Arc<dyn rustls::server::ResolvesServerCert>);
+
+    Ok((server_config, resolver, cert_chain))
 }
 
-/// Resolver that always returns the same `CertifiedKey`.
+/// Resolver that serves one certificate chain, with a stapled OCSP
+/// response that can be replaced while the server runs.
 ///
-/// Uses `Arc<CertifiedKey>` so `resolve()` is a refcount bump, not a
-/// deep copy of the certificate chain on every TLS handshake.
+/// rustls carries the staple inside the `CertifiedKey` the resolver
+/// returns ([`CertifiedKey::ocsp`]), so a refreshed response reaches the
+/// handshake only by swapping that value in.  The swap is a pointer
+/// write under a short lock: `resolve()` is a refcount bump, not a deep
+/// copy of the chain, and a handshake already under way keeps the
+/// snapshot it took.
+///
+/// This is the resolver for both the HSM and the software key paths, so
+/// stapling does not depend on which one a deployment uses.
 #[derive(Debug)]
-struct SingleCertResolver(Arc<CertifiedKey>);
+pub struct StaplingCertResolver {
+    /// The chain to serve, kept so a new staple can be combined with it.
+    chain: Vec<CertificateDer<'static>>,
 
-impl rustls::server::ResolvesServerCert for SingleCertResolver {
+    /// The server's signing key — HSM-backed or loaded from a PEM file.
+    signing_key: Arc<dyn rustls::sign::SigningKey>,
+
+    /// What `resolve()` hands to rustls, replaced wholesale on refresh.
+    current: parking_lot::RwLock<Arc<CertifiedKey>>,
+}
+
+impl StaplingCertResolver {
+    /// Build a resolver serving `chain` with `signing_key` and no staple.
+    pub fn new(
+        chain: Vec<CertificateDer<'static>>,
+        signing_key: Arc<dyn rustls::sign::SigningKey>,
+    ) -> Self {
+        let initial = Arc::new(CertifiedKey::new(chain.clone(), Arc::clone(&signing_key)));
+        Self {
+            chain,
+            signing_key,
+            current: parking_lot::RwLock::new(initial),
+        }
+    }
+
+    /// Staple `response_der` on handshakes from now on, or stop stapling
+    /// when it is `None`.
+    pub fn set_ocsp(&self, response_der: Option<Vec<u8>>) {
+        let mut certified = CertifiedKey::new(self.chain.clone(), Arc::clone(&self.signing_key));
+        certified.ocsp = response_der;
+        *self.current.write() = Arc::new(certified);
+    }
+
+    /// Check the signing key against the leaf certificate's public key.
+    ///
+    /// `with_single_cert`, which this resolver replaced on the software
+    /// key path, made this check at startup.  Keeping it here means a
+    /// mismatched certificate and key is still reported when the server
+    /// starts rather than as a failed handshake later.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the two do not match.  A key that cannot
+    /// report its public key — an HSM-backed signer — is accepted here;
+    /// that path checks the pair through PKCS#11 instead
+    /// (`kipuka_hsm::rustls_signer::verify_tls_key`).
+    pub fn check_keys_match(&self) -> Result<(), KipukaError> {
+        match self.current.read().keys_match() {
+            Ok(()) => Ok(()),
+            Err(rustls::Error::InconsistentKeys(rustls::InconsistentKeys::Unknown)) => Ok(()),
+            Err(e) => Err(KipukaError::Tls(format!(
+                "TLS certificate and private key do not match: {e}"
+            ))),
+        }
+    }
+
+    /// The staple new handshakes currently carry, if any.
+    ///
+    /// Reads the same value rustls reads, so a test or a health check
+    /// cannot confirm stapling against a cache the handshake ignores.
+    pub fn stapled_response(&self) -> Option<Vec<u8>> {
+        self.current.read().ocsp.clone()
+    }
+}
+
+impl rustls::server::ResolvesServerCert for StaplingCertResolver {
     fn resolve(&self, _client_hello: rustls::server::ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        Some(Arc::clone(&self.0))
+        Some(Arc::clone(&self.current.read()))
     }
 }
 
@@ -276,11 +457,28 @@ pub struct StapledOcspResponse {
     pub next_update: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+impl StapledOcspResponse {
+    /// Whether this response may still be stapled at `now`.
+    ///
+    /// RFC 6960 Section 3.2: a response is no longer current once
+    /// `nextUpdate` has passed, so soft-fail must stop serving it rather
+    /// than keep a stale staple indefinitely.  A response that carries no
+    /// `nextUpdate` has no stated expiry and stays usable — RFC 6960
+    /// Section 4.2.2.1 reserves that for responders that always hold the
+    /// newest information.
+    pub fn is_current_at(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        match self.next_update {
+            Some(next_update) => now < next_update,
+            None => true,
+        }
+    }
+}
+
 /// Shared handle to the current stapled OCSP response.
 ///
 /// Protected by an `RwLock` so the background refresh task can update
 /// the response without blocking concurrent TLS handshakes.
-pub type OcspResponseHandle = Arc<RwLock<Option<StapledOcspResponse>>>;
+pub type OcspResponseHandle = Arc<parking_lot::RwLock<Option<StapledOcspResponse>>>;
 
 /// Background task that periodically refreshes the stapled OCSP response.
 ///
@@ -312,6 +510,10 @@ pub struct OcspStapler {
 
     /// Shared handle to the current response (read by TLS accept path).
     response: OcspResponseHandle,
+
+    /// The certificate resolver rustls consults on every handshake.
+    /// A refreshed response reaches TLS only by being set here.
+    resolver: Arc<StaplingCertResolver>,
 }
 
 impl OcspStapler {
@@ -323,16 +525,20 @@ impl OcspStapler {
     /// * `server_cert_der` — DER bytes of the server's end-entity certificate.
     /// * `issuer_cert_der` — DER bytes of the issuing CA certificate (second
     ///   cert in the chain file).  Needed to construct the OCSP request.
+    /// * `resolver` — the TLS certificate resolver to publish each
+    ///   refreshed response to.
     pub fn new(
         config: OcspStaplingConfig,
         server_cert_der: Vec<u8>,
         issuer_cert_der: Option<Vec<u8>>,
+        resolver: Arc<StaplingCertResolver>,
     ) -> Self {
         Self {
             config,
             server_cert_der,
             issuer_cert_der,
-            response: Arc::new(RwLock::new(None)),
+            response: Arc::new(parking_lot::RwLock::new(None)),
+            resolver,
         }
     }
 
@@ -362,8 +568,10 @@ impl OcspStapler {
             "OCSP stapler started (RFC 6066 §8)"
         );
 
-        // Initial fetch.
-        self.refresh_once().await;
+        // Initial fetch, unless `prime` already made one.
+        if self.response.read().is_none() {
+            let _ = self.refresh_once().await;
+        }
 
         // Periodic refresh loop.
         let mut ticker = tokio::time::interval(interval);
@@ -374,36 +582,99 @@ impl OcspStapler {
         }
     }
 
+    /// Fetch the first OCSP response, before the listener accepts
+    /// connections.
+    ///
+    /// # Errors
+    ///
+    /// With `soft_fail` disabled this reports a failed initial fetch, so
+    /// the server refuses to start rather than accept handshakes it
+    /// cannot staple.  With `soft_fail` enabled it never errors: the
+    /// failure is logged and the listener starts without a staple.
+    pub async fn prime(&self) -> Result<(), KipukaError> {
+        if self.refresh_once().await || self.config.soft_fail {
+            return Ok(());
+        }
+
+        Err(KipukaError::Tls(
+            "initial OCSP fetch for stapling failed and [tls.ocsp_stapling].soft_fail \
+             is disabled"
+                .into(),
+        ))
+    }
+
     /// Perform a single OCSP response fetch and cache update.
-    async fn refresh_once(&self) {
+    ///
+    /// Returns `true` when a response is stapled on new handshakes after
+    /// this call, so a hard-fail caller can tell whether the initial
+    /// fetch succeeded.
+    async fn refresh_once(&self) -> bool {
         debug!("refreshing stapled OCSP response");
 
         match self.fetch_ocsp_response().await {
             Ok(response) => {
-                info!("OCSP stapled response refreshed successfully");
-                let mut guard = self.response.write().await;
-                *guard = Some(response);
+                info!(
+                    next_update = ?response.next_update,
+                    "OCSP stapled response refreshed successfully"
+                );
+                self.publish(Some(response));
+                true
             }
             Err(e) => {
+                // A fetch failure leaves whatever was cached before.  It
+                // may only be stapled while it is still current: RFC 6960
+                // §3.2 stops a client from accepting a response past its
+                // nextUpdate, so serving one past that point breaks the
+                // handshake it was meant to protect.
+                let retained = self
+                    .response
+                    .read()
+                    .as_ref()
+                    .filter(|cached| cached.is_current_at(chrono::Utc::now()))
+                    .is_some();
+
                 if self.config.soft_fail {
-                    warn!(
-                        error = %e,
-                        "OCSP responder unreachable, serving stale response (soft-fail mode)"
-                    );
-                    // Keep the existing cached response; it may still be
-                    // within its nextUpdate window.
+                    if retained {
+                        warn!(
+                            error = %e,
+                            "OCSP responder unreachable, serving the cached response \
+                             (soft-fail mode)"
+                        );
+                    } else {
+                        warn!(
+                            error = %e,
+                            "OCSP responder unreachable and no current cached response; \
+                             serving without a staple (soft-fail mode)"
+                        );
+                        self.publish(None);
+                    }
                 } else {
                     error!(
                         error = %e,
+                        retained_cached_response = retained,
                         "OCSP responder unreachable and soft_fail is disabled"
                     );
-                    // Clear the cached response so handshakes fail visibly
-                    // rather than serving an expired response.
-                    let mut guard = self.response.write().await;
-                    *guard = None;
+                    if !retained {
+                        // Clear the cached response so handshakes fail
+                        // visibly rather than serving an expired one.
+                        self.publish(None);
+                    }
                 }
+
+                retained
             }
         }
+    }
+
+    /// Record `response` and hand its DER to the TLS certificate resolver.
+    ///
+    /// The resolver is what rustls reads during a handshake, so a
+    /// response that is not published here is never stapled, however
+    /// well it was fetched.
+    fn publish(&self, response: Option<StapledOcspResponse>) {
+        let response_der = response.as_ref().map(|r| r.response_der.clone());
+        *self.response.write() = response;
+        self.resolver.set_ocsp(response_der);
     }
 
     /// Fetch an OCSP response from the responder.
@@ -419,12 +690,11 @@ impl OcspStapler {
         let responder_url = self
             .config
             .responder_url
-            .as_deref()
+            .clone()
             .or_else(|| self.extract_aia_ocsp_url())
             .ok_or_else(|| {
                 "no OCSP responder URL configured and none found in certificate AIA".to_string()
-            })?
-            .to_string();
+            })?;
 
         debug!(url = %responder_url, "fetching OCSP response for stapling");
 
@@ -473,20 +743,8 @@ impl OcspStapler {
     /// contains the access method `id-ad-ocsp` (OID 1.3.6.1.5.5.7.48.1)
     /// with a GeneralName (typically a uniformResourceIdentifier) pointing
     /// to the OCSP responder.
-    fn extract_aia_ocsp_url(&self) -> Option<&str> {
-        // Use the same AIA extraction logic from the OCSP module.
-        // Since we need a &str with lifetime tied to &self, we cache the
-        // result in a lazily-initialized field.  For now, return None so
-        // the config-level URL is required when AIA parsing requires
-        // allocation (the OcspClient handles AIA extraction internally
-        // when no config URL is set, but for the stapler we need the URL
-        // upfront for the log message).
-        //
-        // The fetch_ocsp_response path already handles AIA resolution
-        // through the OcspClient when responder_url is None, so this
-        // method primarily serves the early-return error path.
-        let _ = &self.server_cert_der;
-        None
+    fn extract_aia_ocsp_url(&self) -> Option<String> {
+        crate::ocsp::responder_url_from_certificate(&self.server_cert_der)
     }
 }
 
@@ -525,23 +783,67 @@ fn parse_ocsp_next_update(response_der: &[u8]) -> Option<chrono::DateTime<chrono
         .single()
 }
 
-/// Check whether a DER-encoded certificate contains the TLS Feature
-/// Extension (must-staple, OID 1.3.6.1.5.5.7.1.24).
-///
-/// RFC 7633 Section 4: if this extension is present with value
-/// `status_request(5)`, the TLS server MUST provide a stapled OCSP
-/// response during every handshake.
-pub fn has_must_staple_extension(cert_der: &[u8]) -> bool {
-    // The OID 1.3.6.1.5.5.7.1.24 encodes to:
-    //   06 08 2b 06 01 05 05 07 01 18
-    const MUST_STAPLE_OID_DER: &[u8] =
-        &[0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x01, 0x18];
+/// Whether a certificate obliges its TLS server to staple.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MustStaple {
+    /// The TLS Feature Extension is present and lists `status_request(5)`.
+    /// RFC 7633 Section 4.1: the server MUST staple on every handshake.
+    Required,
+    /// No TLS Feature Extension, or one that does not list
+    /// `status_request(5)` — stapling is optional.
+    NotRequired,
+}
 
-    // Simple byte-pattern search.  A full implementation would parse the
-    // X.509 extensions properly via an ASN.1 library.
-    cert_der
-        .windows(MUST_STAPLE_OID_DER.len())
-        .any(|window| window == MUST_STAPLE_OID_DER)
+/// Decide whether a DER-encoded certificate asserts must-staple
+/// (TLS Feature Extension, OID 1.3.6.1.5.5.7.1.24 — RFC 7633).
+///
+/// RFC 7633 Section 4.1 obliges the server to staple only when the
+/// extension lists `status_request(5)`.  The extension is a
+/// `SEQUENCE OF INTEGER` that may carry other TLS features, so the
+/// *value* decides, not the extension's presence.
+///
+/// # Errors
+///
+/// Returns `Err` when the certificate cannot be parsed, or when the
+/// extension is present but its value is not a decodable
+/// `TLSFeature ::= SEQUENCE OF INTEGER`.  A caller gating startup must
+/// treat that as a configuration fault rather than as either answer: an
+/// unreadable server certificate is a problem in its own right, and
+/// guessing "not required" would silently drop a must-staple obligation.
+pub fn must_staple_requirement(cert_der: &[u8]) -> Result<MustStaple, KipukaError> {
+    let cert = synta_certificate::Certificate::from_der(cert_der)
+        .map_err(|e| KipukaError::Tls(format!("cannot parse certificate: {e}")))?;
+
+    let Some(extensions) = cert.tbs_certificate.extensions.as_ref() else {
+        return Ok(MustStaple::NotRequired);
+    };
+
+    let Some(value) = synta_certificate::find_extension_value(
+        extensions.as_bytes(),
+        crate::ca::issue::OID_TLS_FEATURE_COMPONENTS,
+    ) else {
+        return Ok(MustStaple::NotRequired);
+    };
+
+    // TLSFeature ::= SEQUENCE OF INTEGER (RFC 7633 Section 4).
+    let features: Vec<synta::Integer> = synta::Decoder::new(value, synta::Encoding::Der)
+        .decode()
+        .map_err(|e| {
+        KipukaError::Tls(format!(
+            "TLS Feature Extension is not a SEQUENCE OF INTEGER: {e}"
+        ))
+    })?;
+
+    let required = features
+        .iter()
+        .filter_map(|feature| feature.as_u64().ok())
+        .any(|feature| feature == crate::ca::issue::TLS_FEATURE_STATUS_REQUEST);
+
+    Ok(if required {
+        MustStaple::Required
+    } else {
+        MustStaple::NotRequired
+    })
 }
 
 #[cfg(test)]
@@ -574,25 +876,80 @@ mod tests {
     }
 
     #[test]
-    fn must_staple_detection_positive() {
-        // Construct a byte sequence containing the TLS Feature OID.
-        let mut cert = vec![0x30, 0x20]; // SEQUENCE header (placeholder)
-        // ... some bytes ...
-        cert.extend_from_slice(&[0x00, 0x00]);
-        // The OID for id-pe-tlsfeature: 1.3.6.1.5.5.7.1.24
-        cert.extend_from_slice(&[0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x01, 0x18]);
-        // The value: SEQUENCE { INTEGER 5 }
-        cert.extend_from_slice(&[0x30, 0x03, 0x02, 0x01, 0x05]);
-        cert.extend_from_slice(&[0x00, 0x00]);
+    fn must_staple_needs_a_certificate_not_a_byte_pattern() {
+        // The TLS Feature OID (1.3.6.1.5.5.7.1.24) followed by
+        // SEQUENCE { INTEGER 5 }, loose in a buffer that is not a
+        // certificate.  The superseded byte-scan detector answered
+        // "must-staple" for exactly this; a parser must refuse it,
+        // because nothing here says where an extension begins or ends.
+        let mut blob = vec![0x30, 0x20];
+        blob.extend_from_slice(&[0x00, 0x00]);
+        blob.extend_from_slice(&[0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x01, 0x18]);
+        blob.extend_from_slice(crate::ca::issue::TLS_FEATURE_MUST_STAPLE_DER);
+        blob.extend_from_slice(&[0x00, 0x00]);
 
-        assert!(has_must_staple_extension(&cert));
+        assert!(
+            must_staple_requirement(&blob).is_err(),
+            "a buffer that is not a certificate must be reported as unreadable, \
+             not silently answered either way"
+        );
     }
 
     #[test]
-    fn must_staple_detection_negative() {
-        // A certificate without the TLS Feature OID.
-        let cert = b"some certificate bytes without the must-staple OID";
-        assert!(!has_must_staple_extension(cert));
+    fn must_staple_reports_unparseable_input_rather_than_guessing() {
+        let err = must_staple_requirement(b"some certificate bytes without the must-staple OID")
+            .expect_err("arbitrary bytes are not a certificate");
+        assert!(
+            err.to_string().contains("cannot parse certificate"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn status_request_is_the_value_rfc7633_defines() {
+        // RFC 7633 Section 6 registers status_request(5); the DER kipuka
+        // issues for must-staple must carry exactly that value, so the
+        // issuer and the detector cannot drift apart.
+        assert_eq!(crate::ca::issue::TLS_FEATURE_STATUS_REQUEST, 5);
+        assert_eq!(
+            crate::ca::issue::TLS_FEATURE_MUST_STAPLE_DER,
+            &[0x30, 0x03, 0x02, 0x01, 0x05],
+        );
+    }
+
+    fn cached(next_update: Option<chrono::DateTime<chrono::Utc>>) -> StapledOcspResponse {
+        StapledOcspResponse {
+            response_der: b"response".to_vec(),
+            fetched_at: std::time::Instant::now(),
+            next_update,
+        }
+    }
+
+    #[test]
+    fn a_response_past_its_next_update_is_no_longer_current() {
+        let now = chrono::Utc::now();
+        let response = cached(Some(now - chrono::Duration::minutes(1)));
+
+        assert!(
+            !response.is_current_at(now),
+            "RFC 6960 §3.2: a client rejects a response past nextUpdate, so \
+             soft-fail must stop stapling it"
+        );
+    }
+
+    #[test]
+    fn a_response_inside_its_next_update_is_current() {
+        let now = chrono::Utc::now();
+        assert!(cached(Some(now + chrono::Duration::hours(12))).is_current_at(now));
+    }
+
+    #[test]
+    fn a_response_with_no_next_update_does_not_expire() {
+        // RFC 6960 §4.2.2.1: an absent nextUpdate means the responder
+        // always holds the newest information, so there is nothing to
+        // expire against.
+        let now = chrono::Utc::now();
+        assert!(cached(None).is_current_at(now));
     }
 
     #[test]

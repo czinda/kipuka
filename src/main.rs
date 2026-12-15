@@ -442,8 +442,15 @@ async fn run() -> Result<(), String> {
                 return Err("separate admin listener requires TLS".into());
             }
             let tls = kipuka::tls::admin_listener_config(&config.tls, admin);
-            let acceptor = kipuka::tls::build_tls_acceptor(&tls, hsm_for_tls.as_ref())
+            let endpoint = kipuka::tls::build_tls_endpoint(&tls, hsm_for_tls.as_ref())
                 .map_err(|e| e.to_string())?;
+            let acceptor = endpoint.acceptor;
+            if let Some(stapler) = endpoint.stapler {
+                // The admin listener serves the same certificate but its
+                // own rustls config, so it needs its own refresh task.
+                stapler.prime().await.map_err(|e| e.to_string())?;
+                tokio::spawn(async move { stapler.run().await });
+            }
             let listener = tokio::net::TcpListener::bind(addr)
                 .await
                 .map_err(|e| format!("admin listener {addr}: {e}"))?;
@@ -466,8 +473,17 @@ async fn run() -> Result<(), String> {
 
     if config.tls.enabled {
         tracing::info!("TLS enabled — building acceptor");
-        let acceptor = kipuka::tls::build_tls_acceptor(&config.tls, hsm_for_tls.as_ref())
+        let endpoint = kipuka::tls::build_tls_endpoint(&config.tls, hsm_for_tls.as_ref())
             .map_err(|e| e.to_string())?;
+        let acceptor = endpoint.acceptor;
+        if let Some(stapler) = endpoint.stapler {
+            // RFC 6066 §8: nothing is stapled until this task publishes
+            // its first response to the certificate resolver.  Prime it
+            // before binding, so hard-fail mode refuses to start rather
+            // than serving handshakes it cannot staple.
+            stapler.prime().await.map_err(|e| e.to_string())?;
+            tokio::spawn(async move { stapler.run().await });
+        }
 
         let listener = tokio::net::TcpListener::bind(&listen_addr)
             .await

@@ -352,6 +352,48 @@ a raw byte scan that false-positives on any AIA URL containing the same OID byte
 that refuses to boot on a must-staple leaf — a false positive would refuse to start a working
 server.
 
+#### DONE
+
+Landed in that order.
+
+- `has_must_staple_extension` is replaced by `must_staple_requirement`, which parses the
+  certificate, finds the extension by OID and decodes its `SEQUENCE OF INTEGER`, requiring
+  `status_request(5)`. It returns `Result<MustStaple, _>`, so an unreadable server
+  certificate is reported rather than silently answered either way. Two false positives the
+  byte scan produced are pinned against OpenSSL-built certificates
+  (`tests/tls_ocsp_stapling.rs`): a TLS Feature Extension that lists only
+  `status_request_v2(17)`, and the OID plus its value nested inside an unrelated extension.
+  Both cases were confirmed to fail against the byte scan before the fix was kept.
+- `extract_aia_ocsp_url` now calls a new `ocsp::responder_url_from_certificate`, factored out
+  of `OcspClient::resolve_responder_url` so the two cannot drift. Returning `Option<String>`
+  removes the lifetime the stub blamed for returning `None`.
+- `StapledOcspResponse::is_current_at` compares `next_update` to the clock. On a failed
+  refresh, soft-fail keeps a cached response only while it is still current and otherwise
+  stops stapling; hard-fail clears it as before. An absent `next_update` does not expire
+  (RFC 6960 §4.2.2.1).
+- Both key paths now resolve through one `StaplingCertResolver`, which swaps a fresh
+  `Arc<CertifiedKey>` in on each refresh — so `resolve()` stays a refcount bump and a
+  handshake under way keeps its snapshot. `OcspStapler::publish` writes there, and
+  `tests/tls_ocsp_stapling.rs` proves the bytes arrive at a client's `ServerCertVerifier`
+  during a real handshake, not merely in a cache beside it.
+- Moving the software path off `with_single_cert` gave up its certificate/key pair check, so
+  `StaplingCertResolver::check_keys_match` restores it at startup (`keys_match`, with an
+  HSM signer's "cannot report a public key" treated as not-a-mismatch — PKCS#11 checks that
+  pair itself). A mismatched pair is pinned.
+- `build_tls_endpoint` replaces `build_tls_acceptor` as the entry point and returns the
+  stapler; `main.rs` primes it before binding (so `soft_fail = false` refuses to start) and
+  then spawns the refresh loop, for the admin listener too. `build_tls_acceptor` remains for
+  callers that do not staple and now *refuses* a config with stapling enabled, rather than
+  silently returning an unstapled listener — the shape of the original defect.
+- The startup gate refuses a must-staple certificate while `[tls.ocsp_stapling]` is disabled.
+- `[tls.ocsp_stapling]` is documented in `kipuka.toml.example`.
+
+Not done here: `[tls.ocsp_stapling]` is still `enabled = false` by default, and nothing
+checks the fetched response's own signature or `thisUpdate` before stapling it — the
+responder's answer is passed through as rustls received it. Issue #12 should stay open until
+a deployment with a live responder has been exercised; CLAUDE.md's ⛔ entry is left as-is in
+line with its own rule.
+
 ### 6.3 HSM PQC and FIPS (#13, #14) — ~36 h (+11 for W11)
 
 Build `TokenCapabilities` over `C_GetMechanismList` (`cryptoki` 0.12.1,

@@ -405,7 +405,15 @@ pub const TLS_FEATURE_MUST_STAPLE_DER: &[u8] = &[0x30, 0x03, 0x02, 0x01, 0x05];
 pub const OID_TLS_FEATURE: &str = "1.3.6.1.5.5.7.1.24";
 
 /// OID components for the TLS Feature Extension.
-const OID_TLS_FEATURE_COMPONENTS: &[u32] = &[1, 3, 6, 1, 5, 5, 7, 1, 24];
+pub(crate) const OID_TLS_FEATURE_COMPONENTS: &[u32] = &[1, 3, 6, 1, 5, 5, 7, 1, 24];
+
+/// The `status_request` TLS feature, RFC 7633 Section 4.
+///
+/// A certificate asserts must-staple by listing this value in its TLS
+/// Feature Extension; the extension exists to carry other features too,
+/// so the value — not merely the extension's presence — is what obliges
+/// the server to staple.
+pub(crate) const TLS_FEATURE_STATUS_REQUEST: u64 = 5;
 
 /// Issue a certificate from a CSR.
 ///

@@ -383,20 +383,15 @@ impl OcspClient {
             return Ok(url.clone());
         }
 
-        // Extract from Authority Information Access (AIA) extension
-        // (OID 1.3.6.1.5.5.7.1.1) in the certificate.
-        let cert = synta_certificate::Certificate::from_der(cert_der)
-            .map_err(|e| OcspError::RequestBuild(format!("certificate parse for AIA: {e}")))?;
+        // Parse first, so a malformed certificate is reported as such
+        // rather than as a certificate that merely names no responder.
+        if let Err(e) = synta_certificate::Certificate::from_der(cert_der) {
+            return Err(OcspError::RequestBuild(format!(
+                "certificate parse for AIA: {e}"
+            )));
+        }
 
-        // Use synta-certificate's find_extension_value to locate the AIA
-        // extension value efficiently (single-pass scan, stops at first match).
-        if let Some(ref exts_raw) = cert.tbs_certificate.extensions
-            && let Some(aia_value) = synta_certificate::find_extension_value(
-                exts_raw.as_bytes(),
-                synta_certificate::oids::AUTHORITY_INFO_ACCESS,
-            )
-            && let Some(url) = extract_ocsp_url_from_aia(aia_value)
-        {
+        if let Some(url) = responder_url_from_certificate(cert_der) {
             debug!(url = %url, "resolved OCSP responder URL from AIA extension");
             return Ok(url);
         }
@@ -880,6 +875,25 @@ fn extract_integer_value(der: &[u8]) -> Option<&[u8]> {
         let value_start = 2 + num_len_bytes;
         der.get(value_start..value_start + value_len)
     }
+}
+
+/// Read the OCSP responder URL out of a certificate's AIA extension.
+///
+/// RFC 5280 Section 4.2.2.1: the Authority Information Access extension
+/// holds a `SEQUENCE OF AccessDescription`; the one whose `accessMethod`
+/// is `id-ad-ocsp` (1.3.6.1.5.5.7.48.1) names the responder.
+///
+/// Returns `None` when the certificate does not parse, carries no AIA
+/// extension, or names no OCSP responder.  The URL is returned owned so
+/// callers are not tied to the certificate's buffer.
+pub fn responder_url_from_certificate(cert_der: &[u8]) -> Option<String> {
+    let cert = synta_certificate::Certificate::from_der(cert_der).ok()?;
+    let extensions = cert.tbs_certificate.extensions.as_ref()?;
+    let aia_value = synta_certificate::find_extension_value(
+        extensions.as_bytes(),
+        synta_certificate::oids::AUTHORITY_INFO_ACCESS,
+    )?;
+    extract_ocsp_url_from_aia(aia_value)
 }
 
 /// Extract an OCSP responder URL from an AIA extension value.

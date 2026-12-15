@@ -91,11 +91,11 @@ pub fn authorize_csr(
 /// label policy.
 ///
 /// The CRMF counterpart of [`authorize_csr`], sharing the same
-/// [`check_names`] decision core so a requester is bound to the names it may
+/// `check_names` decision core so a requester is bound to the names it may
 /// hold identically whichever request format carried them.
 ///
 /// This exists because CMP enrollment (`src/routes/cmp.rs`) reached
-/// [`crate::ca::issue::issue_crmf_certificate`] without calling any
+/// `crate::ca::issue::issue_crmf_certificate` without calling any
 /// authorization routine, while every EST route called [`authorize_csr`].
 /// That mattered specifically because issuance copies the requested
 /// `subjectAltName` into the certificate on the stated precondition that the
