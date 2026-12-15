@@ -38,6 +38,13 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install system dependencies
         run: |
+          # The runner image ships a packages.microsoft.com source that the
+          # build needs nothing from and that intermittently answers 403, which
+          # fails `apt-get update` and so the whole job (see the Clippy run on
+          # aea7996, which passed on the same commit when re-run). Drop it
+          # first so an outage there cannot red-light CI.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list \
+                     /etc/apt/sources.list.d/microsoft.list
           sudo apt-get update -qq
           sudo apt-get install -y -qq libssl-dev pkg-config clang cmake \
             libclang-dev libkrb5-dev libsqlite3-dev
@@ -54,6 +61,13 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install system dependencies
         run: |
+          # The runner image ships a packages.microsoft.com source that the
+          # build needs nothing from and that intermittently answers 403, which
+          # fails `apt-get update` and so the whole job (see the Clippy run on
+          # aea7996, which passed on the same commit when re-run). Drop it
+          # first so an outage there cannot red-light CI.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list \
+                     /etc/apt/sources.list.d/microsoft.list
           sudo apt-get update -qq
           sudo apt-get install -y -qq libssl-dev pkg-config clang cmake \
             libclang-dev libkrb5-dev libsqlite3-dev
@@ -71,6 +85,13 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install system dependencies
         run: |
+          # The runner image ships a packages.microsoft.com source that the
+          # build needs nothing from and that intermittently answers 403, which
+          # fails `apt-get update` and so the whole job (see the Clippy run on
+          # aea7996, which passed on the same commit when re-run). Drop it
+          # first so an outage there cannot red-light CI.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list \
+                     /etc/apt/sources.list.d/microsoft.list
           sudo apt-get update -qq
           sudo apt-get install -y -qq libssl-dev pkg-config clang cmake \
             libclang-dev libkrb5-dev libsqlite3-dev
