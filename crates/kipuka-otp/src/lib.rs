@@ -53,4 +53,3 @@ pub enum OtpError {
 
 /// Convenience alias for OTP operation results.
 pub type OtpResult<T> = Result<T, OtpError>;
-

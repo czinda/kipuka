@@ -685,7 +685,9 @@ pub(crate) fn build_keygen_csr(
 /// Both behaviours are gone.  Any algorithm or key size the server will not
 /// generate is now an explicit `400 Bad Request` naming what was requested, so
 /// the client can fail loudly instead of trusting a key it did not ask for.
-pub(crate) fn negotiate_key_type(csr_der: &[u8]) -> Result<crate::ca::keygen::KeyType, KipukaError> {
+pub(crate) fn negotiate_key_type(
+    csr_der: &[u8],
+) -> Result<crate::ca::keygen::KeyType, KipukaError> {
     use crate::ca::keygen::{ClassicalSigningAlg, EcCurve, KeyType, MlDsaLevel, MlKemLevel};
 
     let csr = synta_certificate::csr::CertificationRequest::from_der(csr_der).map_err(|e| {
@@ -926,8 +928,12 @@ mod key_type_negotiation {
             .unwrap()
     }
 
-    const ML_KEM_1024_OID: &[u8] = &[0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x04, 0x03];
-    const ML_DSA_65_OID: &[u8] = &[0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12];
+    const ML_KEM_1024_OID: &[u8] = &[
+        0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x04, 0x03,
+    ];
+    const ML_DSA_65_OID: &[u8] = &[
+        0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12,
+    ];
 
     /// The regression this whole change exists for: a post-quantum request must
     /// never come back as RSA with a 200 OK.
@@ -964,14 +970,12 @@ mod key_type_negotiation {
             "an RSA-3072 request must not be answered with RSA-2048"
         );
 
-        let group =
-            openssl::ec::EcGroup::from_curve_name(openssl::nid::Nid::SECP384R1).unwrap();
-        let ec_spki = openssl::pkey::PKey::from_ec_key(
-            openssl::ec::EcKey::generate(&group).unwrap(),
-        )
-        .unwrap()
-        .public_key_to_der()
-        .unwrap();
+        let group = openssl::ec::EcGroup::from_curve_name(openssl::nid::Nid::SECP384R1).unwrap();
+        let ec_spki =
+            openssl::pkey::PKey::from_ec_key(openssl::ec::EcKey::generate(&group).unwrap())
+                .unwrap()
+                .public_key_to_der()
+                .unwrap();
         assert_eq!(
             negotiate_key_type(&template_csr(&ec_spki)).unwrap(),
             KeyType::Ecdsa(EcCurve::P384)

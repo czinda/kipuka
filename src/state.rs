@@ -41,7 +41,6 @@ pub struct AppState {
     /// The CA designated as the default for unlabeled EST requests.
     pub default_ca_id: Arc<String>,
 
-
     /// HSM context (present when `[hsm]` is configured).
     pub hsm: Option<Arc<kipuka_hsm::HsmContext>>,
 

@@ -208,7 +208,10 @@ mod tests {
         let kek = vec![0u8; 32];
         assert!(aes_kwp_unwrap(&kek, &[]).is_err());
         assert!(aes_kwp_unwrap(&kek, &[0u8; 8]).is_err(), "too short");
-        assert!(aes_kwp_unwrap(&kek, &[0u8; 20]).is_err(), "not a multiple of 8");
+        assert!(
+            aes_kwp_unwrap(&kek, &[0u8; 20]).is_err(),
+            "not a multiple of 8"
+        );
     }
 
     #[test]
