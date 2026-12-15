@@ -71,15 +71,21 @@ async fn coap_simpleenroll_denied_by_label_policy() {
     // satisfied by any non-empty CSR Common Name.
     let (csr_der, _key) = common::generate_test_csr("CN=device-a.example.com", "rsa:2048");
 
-    let err = handler
-        .handle(
+    // Called the way the transport calls it: `EstHandler::handle` is
+    // synchronous and waits on the runtime (revocation, admission, audit), so
+    // it must run on a blocking worker, not a runtime thread.
+    let err = tokio::task::spawn_blocking(move || {
+        handler.handle(
             EstOperation::SimpleEnroll,
             Some("secure"),
             &csr_der,
             None,
             None,
         )
-        .expect_err("labeled policy must deny a mismatched CSR");
+    })
+    .await
+    .expect("handler task")
+    .expect_err("labeled policy must deny a mismatched CSR");
 
     assert!(
         matches!(err, kipuka_coap::CoapError::Forbidden(_)),
@@ -96,15 +102,18 @@ async fn coap_simpleenroll_unknown_label_is_not_found() {
 
     let (csr_der, _key) = common::generate_test_csr("CN=device-a.example.com", "rsa:2048");
 
-    let err = handler
-        .handle(
+    let err = tokio::task::spawn_blocking(move || {
+        handler.handle(
             EstOperation::SimpleEnroll,
             Some("does-not-exist"),
             &csr_der,
             None,
             None,
         )
-        .expect_err("unknown label must not resolve to an issuer");
+    })
+    .await
+    .expect("handler task")
+    .expect_err("unknown label must not resolve to an issuer");
 
     assert!(
         matches!(err, kipuka_coap::CoapError::ResourceNotFound(_)),
@@ -157,5 +166,61 @@ async fn coap_blocking_bridge_persists_issued_certificate_and_audit() {
     assert!(
         count >= 1,
         "issuance must persist an audit record before returning"
+    );
+}
+
+/// A denial that is refused before authentication is still audited.
+///
+/// The authentication and label checks used to return ahead of the audit
+/// point, so an enroll presenting no client certificate produced no audit
+/// record at all — and unlike a successful enrollment, a denial never reaches
+/// `persist_certificate`, so there was no other durable trace of it either.
+/// NIAP FAU_GEN.1 / FDP_ACF.1.
+#[tokio::test]
+async fn coap_denial_is_recorded_in_the_audit_log() {
+    let server = TestServer::start_with_config(config_with_secure_label()).await;
+    let handler = CoapEstHandler::new(server.state.clone());
+    let (csr_der, _key) = common::generate_test_csr("CN=device-a.example.com", "rsa:2048");
+
+    let before: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM audit_events")
+        .fetch_one(&server.state.db)
+        .await
+        .expect("audit count");
+
+    let err = tokio::task::spawn_blocking(move || {
+        handler.handle(
+            EstOperation::SimpleEnroll,
+            Some("secure"),
+            &csr_der,
+            None,
+            None,
+        )
+    })
+    .await
+    .expect("handler task")
+    .expect_err("an unauthenticated enroll must be denied");
+    assert!(
+        matches!(err, kipuka_coap::CoapError::Forbidden(_)),
+        "expected 4.03 Forbidden, got {err:?}"
+    );
+
+    // The record must already be present now that `handle` has returned: the
+    // write is awaited, not spawned, so there is no race to wait out here.
+    let rows: Vec<(String,)> = sqlx::query_as("SELECT event_type FROM audit_events ORDER BY id")
+        .fetch_all(&server.state.db)
+        .await
+        .expect("audit rows");
+    assert_eq!(
+        rows.len() as i64 - before.0,
+        1,
+        "the denial must add exactly one audit row, got {rows:?}"
+    );
+    // `audit_type_for` maps coap_simpleenroll_denied onto the same
+    // `enroll.reject` type the HTTP rejection paths use, so the FAU_SAR.1
+    // review filter does not need to know which transport refused.
+    assert_eq!(
+        rows.last().map(|(t,)| t.as_str()),
+        Some("enroll.reject"),
+        "the denial must be recorded as enroll.reject, got {rows:?}"
     );
 }

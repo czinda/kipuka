@@ -1307,6 +1307,15 @@ pub struct EstResponse {
 pub trait EstHandler: Send + Sync + 'static {
     /// Processes an EST operation and returns the response.
     ///
+    /// # Blocking contract
+    ///
+    /// This method is synchronous, and an implementation is permitted to wait
+    /// on the current Tokio runtime — kipuka's does, for revocation checking,
+    /// audit admission, certificate persistence and the audit record itself.
+    /// The server therefore invokes it inside `spawn_blocking`, and a caller
+    /// that invokes it directly from a runtime thread will panic in
+    /// `Handle::block_on`. Tests must call it through `spawn_blocking` too.
+    ///
     /// # Arguments
     ///
     /// * `operation` - The EST operation being requested.

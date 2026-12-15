@@ -37,7 +37,72 @@ impl CoapEstHandler {
 }
 
 impl kipuka_coap::EstHandler for CoapEstHandler {
+    /// Dispatch one CoAP EST operation and audit its outcome.
+    ///
+    /// NIAP FAU_GEN.1: every security-relevant outcome passes through the one
+    /// audit point below, on success and on denial alike. The `kipuka-coap`
+    /// transport has no `AppState` access, so audit persistence must happen
+    /// here — the one dispatch point that holds it.
+    ///
+    /// Two defects are fixed by the shape of this function. The authentication
+    /// and label checks used to live in the handler body and return early,
+    /// ahead of the audit, so an enroll presenting no client certificate and
+    /// one refused because its label forbids mTLS produced no audit record at
+    /// all — the two denials most worth having. And the write itself was
+    /// spawned and its handle dropped, so a response could be returned while
+    /// its record was still in flight, or after it had failed.
     fn handle(
+        &self,
+        operation: EstOperation,
+        label: Option<&str>,
+        payload: &[u8],
+        content_format: Option<u16>,
+        client_cert: Option<&ClientCertInfo>,
+    ) -> Result<EstResponse, CoapError> {
+        let result = self.dispatch(operation, label, payload, content_format, client_cert);
+
+        let actor = client_cert
+            .map(|c| c.subject_dn.clone())
+            .unwrap_or_default();
+        match result {
+            Ok(resp) => {
+                if let Some(audit) = resp.audit_event.as_ref() {
+                    // The response is not returned unless its audit record is
+                    // durable, matching `persist_certificate`.
+                    self.record_audit(audit.event_type.clone(), actor, audit.detail.clone())?;
+                }
+                Ok(resp)
+            }
+            Err(err) => {
+                if let Some((event_type, detail)) = coap_denial_audit(operation, &err) {
+                    // A denial has no other durable trace: it never reaches
+                    // `persist_certificate`. If the record cannot be written
+                    // the client still gets its denial — refusing harder would
+                    // not help — but `record_checked` has tripped the halt
+                    // flag, so the next admission is refused.
+                    if let Err(audit_error) = self.record_audit(event_type, actor, detail) {
+                        tracing::error!(
+                            %audit_error,
+                            denial = %err,
+                            "CoAP authorization denial could not be audited"
+                        );
+                    }
+                }
+                Err(err)
+            }
+        }
+    }
+}
+
+impl CoapEstHandler {
+    /// The operation itself, including the checks that can refuse it.
+    ///
+    /// Separated from [`EstHandler::handle`] so that every path out of it —
+    /// including the authentication and label refusals, which used to return
+    /// ahead of the audit point — is audited.
+    ///
+    /// [`EstHandler::handle`]: kipuka_coap::EstHandler::handle
+    fn dispatch(
         &self,
         operation: EstOperation,
         label: Option<&str>,
@@ -94,7 +159,7 @@ impl kipuka_coap::EstHandler for CoapEstHandler {
                     .map_err(|e| CoapError::Internal(e.to_string()))
             })?;
         }
-        let result = match operation {
+        match operation {
             EstOperation::CaCerts => handle_cacerts(label, &self.state),
             EstOperation::SimpleEnroll => {
                 handle_simpleenroll(payload, label, client_cert, &self.state)
@@ -106,63 +171,39 @@ impl kipuka_coap::EstHandler for CoapEstHandler {
             EstOperation::ServerKeygen => {
                 handle_serverkeygen(payload, label, client_cert, &self.state)
             }
-        };
-
-        // NIAP FAU_GEN.1: persist an audit event for every CoAP EST operation,
-        // on success and on authorization denial alike.  The `kipuka-coap`
-        // transport layer has no `AppState` access, so audit persistence must
-        // happen here — the one dispatch point that holds it.  Previously CoAP
-        // events were only logged by the server loop and never written to the
-        // `audit_events` table, leaving the entire transport un-audited.
-        let actor = client_cert
-            .map(|c| c.subject_dn.clone())
-            .unwrap_or_default();
-        match &result {
-            Ok(resp) => {
-                if let Some(audit) = resp.audit_event.as_ref() {
-                    self.spawn_audit(audit.event_type.clone(), actor, audit.detail.clone());
-                }
-            }
-            Err(err) => {
-                if let Some((event_type, detail)) = coap_denial_audit(operation, err) {
-                    self.spawn_audit(event_type, actor, detail);
-                }
-            }
         }
-
-        result
     }
 }
 
 impl CoapEstHandler {
     /// Persist a CoAP EST audit event (NIAP FAU_GEN.1) from the synchronous
-    /// [`kipuka_coap::EstHandler`] context.
+    /// [`kipuka_coap::EstHandler`] context, and wait for it.
     ///
     /// `record_audit_event*` is async but the trait method is synchronous, so
-    /// the write is spawned onto the current Tokio runtime (the CoAP server
-    /// loop that invoked us).  When an authenticated DTLS identity is present it
-    /// is recorded as the actor, so the FAU_SAR.1 review filter is populated.
-    fn spawn_audit(&self, event_type: String, actor: String, detail: String) {
+    /// the write is driven to completion on the current runtime rather than
+    /// spawned. That is sound because the trait method runs inside
+    /// `spawn_blocking` (see `kipuka_coap::server`), so this thread is not
+    /// driving the runtime; `dispatch` already waits on `admit_enrollment` and
+    /// `handle_simpleenroll` on `persist_certificate` the same way.
+    ///
+    /// When an authenticated DTLS identity is present it is recorded as the
+    /// actor, so the FAU_SAR.1 review filter is populated.
+    fn record_audit(
+        &self,
+        event_type: String,
+        actor: String,
+        detail: String,
+    ) -> Result<(), CoapError> {
         let state = Arc::clone(&self.state);
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle) => {
-                handle.spawn(async move {
-                    if actor.is_empty() {
-                        state.record_audit_event(&event_type, &detail).await;
-                    } else {
-                        state
-                            .record_audit_event_with_actor(&event_type, &actor, &detail)
-                            .await;
-                    }
-                });
-            }
-            Err(_) => {
-                tracing::warn!(
-                    %event_type,
-                    "no Tokio runtime available; CoAP audit event dropped"
-                );
-            }
-        }
+        tokio::runtime::Handle::try_current()
+            .map_err(|_| CoapError::Internal("CoAP runtime unavailable".into()))?
+            .block_on(async move {
+                let actor = (!actor.is_empty()).then_some(actor);
+                state
+                    .record_audit_event_checked(&event_type, actor.as_deref(), &detail)
+                    .await
+            })
+            .map_err(|e| CoapError::Internal(e.to_string()))
     }
 }
 

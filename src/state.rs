@@ -139,6 +139,27 @@ impl AppState {
         .await
     }
 
+    /// Record an audit event, propagating a failure to persist it.
+    ///
+    /// The checked counterpart of [`Self::record_audit_event`], for callers
+    /// that must not report success when the record did not land
+    /// (NIAP FAU_GEN.1). A failure also trips the halt flag under
+    /// [`crate::config::OverflowPolicy::Halt`], which is what stops further
+    /// admissions.
+    pub async fn record_audit_event_checked(
+        &self,
+        event_type: &str,
+        actor: Option<&str>,
+        detail: &str,
+    ) -> Result<(), crate::error::KipukaError> {
+        let mut event =
+            crate::audit::AuditEvent::new(Self::audit_type_for(event_type)).with_detail(detail);
+        if let Some(actor) = actor {
+            event = event.with_operator(actor);
+        }
+        crate::audit::record_checked(&self.db, &self.audit, event).await
+    }
+
     /// Record an audit event, logging (but not propagating) any DB error.
     ///
     /// Convenience wrapper that bundles the DB pool and audit state so
