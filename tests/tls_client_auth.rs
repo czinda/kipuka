@@ -190,6 +190,8 @@ impl Fixture {
         client: Option<&Fixture>,
     ) -> Result<bool, String> {
         // Production uses this same provider installation; no test verifier.
+        // See main.rs on the rustls 0.23.48 deprecation of this provider.
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let config = TlsConfig {
             cert_file: self.dir.path().join("server.pem").to_str().unwrap().into(),

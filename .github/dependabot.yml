@@ -17,6 +17,11 @@ updates:
       # Synta crates are git dependencies, not from crates.io
       - dependency-name: "synta"
       - dependency-name: "synta-*"
+      # foreign-types must stay on the major that `openssl` itself uses (0.3).
+      # A 0.5 bump adds a second foreign-types-shared and breaks kipuka-coap
+      # with E0599 on `SslRef::as_ptr`. Bump it only alongside `openssl`.
+      - dependency-name: "foreign-types"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
 
   - package-ecosystem: github-actions
     directory: /

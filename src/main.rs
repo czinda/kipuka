@@ -45,6 +45,10 @@ struct Cli {
 #[tokio::main]
 async fn main() {
     // ── Crypto provider (required by rustls before any TLS operations) ──────
+    // Deprecated in rustls 0.23.48 for lacking post-quantum algorithms; the
+    // migration to `rustls-native-ossl`'s provider is tracked with PQC issuance
+    // (#17) because it changes the suites and key exchange groups on the wire.
+    #[allow(deprecated)]
     rustls::crypto::ring::default_provider()
         .install_default()
         .expect("failed to install rustls crypto provider");

@@ -6,6 +6,8 @@ async fn admin_mtls_requests_certificate_when_est_authentication_is_disabled() {
     use kipuka::config::{AdminAuthMethod, ClientAuthMode};
     use std::io::Read;
     use tokio::io::AsyncWriteExt;
+    // Mirrors main.rs; see the note there on the rustls 0.23.48 deprecation.
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let ca = common::TestCa::new();
     let (client_cert, client_key, client_der) =
