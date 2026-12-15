@@ -1,0 +1,102 @@
+# ── Kipuka EST Server — Dogtag PKI as the CA backend ──────────────────
+#
+# Replaces kipuka's local signing key with a real CA: enrollment is
+# proxied to a Dogtag CA, and /serverkeygen goes through Dogtag's
+# server-side keygen profile with the KRA archiving the generated key.
+#
+# Usage (layer on compose.yaml; add compose.dev.yaml to build kipuka from
+# the working tree rather than the published image):
+#
+#   podman compose -f compose.yaml -f compose.dogtag.yaml -f compose.dev.yaml \
+#       --profile dogtag up --build
+#
+# Note the order: compose.dev.yaml must come LAST.  Later files win, and
+# it is the one that retags kipuka as localhost/kipuka:dev; put it before
+# this file and the published registry image is used instead, silently
+# testing the wrong binary.
+#
+# First start provisions the CA and KRA with pkispawn, which takes
+# several minutes.  The dogtag-data volume keeps the result, so later
+# starts reuse the same CA and its issued certificates.
+#
+# Verify once kipuka is up:
+#   ./contrib/verify/verify-serverkeygen.sh
+#   ./contrib/tests/test-dogtag-integration.sh
+#
+# ── Disk ───────────────────────────────────────────────────────────────
+#
+# This profile is the heaviest in the repo: a Fedora base with the Dogtag
+# packages, a 389 Directory Server instance, plus kipuka. See the disk
+# note in compose.dev.yaml and give the podman machine room before
+# starting it.
+# ────────────────────────────────────────────────────────────────────────
+
+services:
+  # ── Dogtag CA + KRA ──────────────────────────────────────────────────
+  # One container holding the directory server and the pki-tomcat
+  # instance, mirroring the single-host layout contrib/beaker/setup.sh
+  # provisions.  contrib/dogtag/Containerfile explains why it is not
+  # split up.
+  dogtag-ca:
+    build:
+      context: ./contrib/dogtag
+      dockerfile: Containerfile
+    image: localhost/dogtag-ca:dev
+    container_name: kipuka-dogtag-ca
+    profiles: [dogtag]
+    hostname: dogtag-ca
+    # pkispawn writes through the whole filesystem and manages its own
+    # service layout; this is a development CA holding nothing of value.
+    privileged: true
+    ports:
+      - "8443:8443"
+      - "8080:8080"
+    volumes:
+      - dogtag-data:/var/lib/pki
+      - dogtag-ds:/etc/dirsrv
+      - dogtag-shared:/shared
+    environment:
+      - PKI_INSTALL_KRA=true
+      - PKI_ADMIN_PASSWORD=Secret.123
+      - PKI_DS_PASSWORD=Secret.123
+      - PKI_CLIENT_DB_PASSWORD=Secret.123
+    healthcheck:
+      # .ready is written only after the CA signing certificate and the
+      # agent PEM pair have been published, so kipuka cannot start
+      # against a half-provisioned CA.
+      test: ["CMD-SHELL", "test -f /shared/.ready && test -s /shared/agent.key"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+      start_period: 300s
+    restart: unless-stopped
+
+  # ── kipuka, backed by Dogtag ─────────────────────────────────────────
+  kipuka-dogtag:
+    image: quay.io/czinda/kipuka:latest-arm64
+    # image: quay.io/czinda/kipuka:latest-amd64
+    container_name: kipuka-est-dogtag
+    profiles: [dogtag]
+    user: "0:0"
+    ports:
+      - "9443:9443"
+    volumes:
+      - ./contrib/local-dev/kipuka-dogtag.toml:/etc/kipuka/kipuka.toml:ro,Z
+      - ./contrib/local-dev/tls:/etc/kipuka/tls:ro,Z
+      - ./contrib/local-dev/ca:/etc/kipuka/ca:ro,Z
+      - ./web:/var/www/kipuka/web:ro,Z
+      - kipuka-data:/var/lib/kipuka
+      # The CA certificate and agent credentials the CA container
+      # published, read-only: kipuka consumes them, never writes them.
+      - dogtag-shared:/shared:ro
+    environment:
+      - RUST_LOG=info
+    depends_on:
+      dogtag-ca:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  dogtag-data:
+  dogtag-ds:
+  dogtag-shared:

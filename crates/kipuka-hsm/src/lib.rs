@@ -133,9 +133,11 @@
 // Core modules
 pub mod error;
 pub mod key;
+pub mod kwp;
 pub mod pkcs11;
 pub mod sign;
 pub mod slot;
+pub mod subscriber;
 
 // Provider registry
 pub mod providers;
@@ -168,7 +170,6 @@ pub struct HsmContext {
     /// signing requires `&Session` (which takes a lock internally).
     session: std::sync::Mutex<Option<cryptoki::session::Session>>,
     /// The slot used for this context (needed for opening new sessions).
-    #[allow(dead_code)]
     slot: Option<HsmSlot>,
 }
 
@@ -210,6 +211,25 @@ impl HsmContext {
             session: std::sync::Mutex::new(None),
             slot: None,
         }
+    }
+
+    /// Generate a subscriber key pair in the HSM for EST `/serverkeygen`.
+    ///
+    /// Opens its own read/write session on this context's slot rather than
+    /// borrowing the long-lived signing session, so key generation cannot
+    /// disturb CA signing. See [`subscriber`] for the attribute template and
+    /// for what the HSM does and does not protect here.
+    pub fn generate_subscriber_key(
+        &self,
+        algorithm: key::KeyAlgorithm,
+    ) -> HsmResult<subscriber::SubscriberKey> {
+        let slot = self.slot.as_ref().ok_or_else(|| {
+            HsmError::LibraryLoad(
+                "HSM context has no slot; server-side key generation requires a configured token"
+                    .into(),
+            )
+        })?;
+        subscriber::generate_subscriber_key(slot, algorithm, &self.provider.config())
     }
 
     /// Check that the HSM session is initialized and the mutex is healthy.

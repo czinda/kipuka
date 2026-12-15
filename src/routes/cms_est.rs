@@ -442,8 +442,8 @@ pub async fn post_cms_serverkeygen(
     let ca_id = label.ca_id();
 
     if !state.config.est.serverkeygen {
-        return Err(KipukaError::Est(
-            "server-side key generation is not enabled".into(),
+        return Err(KipukaError::Forbidden(
+            "server-side key generation is not enabled on this server".into(),
         ));
     }
 
@@ -497,10 +497,11 @@ pub async fn post_cms_serverkeygen(
         )));
     }
 
-    let key_type = super::serverkeygen::detect_key_type_from_csr(csr_template);
+    let key_type = super::serverkeygen::negotiate_key_type(csr_template)?;
     let generated = crate::ca::keygen::generate_key_pair(
         &key_type,
-        &crate::ca::keygen::KeyGenConfig::default(),
+        &super::serverkeygen::keygen_config(&state),
+        state.hsm.as_deref(),
     )
     .map_err(|e| KipukaError::Ca(format!("CMS key generation failed: {e}")))?;
     let new_csr = super::serverkeygen::build_keygen_csr(
@@ -526,6 +527,18 @@ pub async fn post_cms_serverkeygen(
         &cms_result.signer_cert_der,
         enc_alg,
     )?;
+
+    crate::db::enrollment::record_server_generated_key(
+        &state,
+        ca_id,
+        Some(&label.label),
+        "Cms",
+        identity,
+        csr_template,
+        &key_type,
+        &crate::db::enrollment::KeyArchival::NotArchived,
+    )
+    .await?;
 
     state
         .record_audit_event(

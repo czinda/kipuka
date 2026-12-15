@@ -69,8 +69,8 @@ labels can disable CT via `require_ct = false`.
 | Requirement | kipuka Implementation |
 |-------------|----------------------|
 | Keys generated using approved CSPRNG | Server key generation uses synta-certificate PrivateKeyBuilder supporting RSA, ECDSA, ML-DSA, ML-KEM, and composite algorithms. Keys generated via `rand::rngs::OsRng` (CSPRNG) or PKCS#11 `C_GenerateKeyPair` (HSM CSPRNG). |
-| Key archival for recovery | `/serverkeygen` keys optionally archived in `server_generated_keys` table, encrypted with the archive key. |
-| Key transport encryption | Private key returned to client encrypted using CMS EnvelopedData (RFC 5652 S6) and PKCS#7 EnvelopedData structures per RFC 7030 S4.4.2. |
+| Key archival for recovery | kipuka does not escrow subscriber private keys. The `server_generated_keys` table records key type, size and — where an external Dogtag KRA holds a copy — that authority's archive identifier; it has no column for key material. Recovery is a KRA operation. On a locally signed CA label no copy is retained, and the row records `archived = 0` so the inventory does not imply recoverability. Written by `db::enrollment::record_server_generated_key`. |
+| Key transport encryption | `/cms/serverkeygen` (RFC 8295) wraps the whole cert-and-key response in CMS EnvelopedData (RFC 5652 S6). Plain `/serverkeygen` returns `application/pkcs8` protected by the TLS channel; see `[est].serverkeygen_encrypt_key` for the EnvelopedData option on that transport. |
 
 ## Audit Requirements (BR S8)
 

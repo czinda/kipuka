@@ -1,0 +1,109 @@
+# ── Kipuka EST Server — HSM-backed /serverkeygen (Kryoptic) ────────────
+#
+# Uses a Kryoptic PKCS#11 software token for BOTH the CA signing key and
+# EST subscriber keys.  Subscriber keys are generated inside the token as
+# sensitive, extractable session objects and leave it only wrapped under
+# an AES key-encryption key the token generated (C_WrapKey,
+# CKM_AES_KEY_WRAP_KWP); kipuka unwraps in process and never writes the
+# plaintext key anywhere.
+#
+# This is the profile that exercises tests/hsm_serverkeygen.rs against a
+# real token.  Verify with:
+#   contrib/verify/verify-serverkeygen.sh
+#   KIPUKA_HSM_LIBRARY=/usr/lib/pkcs11/libkryoptic_pkcs11.so \
+#     cargo test --test hsm_serverkeygen -- --ignored --nocapture
+#
+# Usage:
+#   podman compose --profile hsm up
+#
+# ────────────────────────────────────────────────────────────────────────
+
+# ── Server ───────────────────────────────────────────────────────────────
+[server]
+listen_addr = "0.0.0.0:9443"
+
+# ── TLS ──────────────────────────────────────────────────────────────────
+[tls]
+enabled   = true
+cert_file = "/etc/kipuka/tls/server.pem"
+key_file  = "/etc/kipuka/tls/server-key.pem"
+ca_file   = "/etc/kipuka/ca/ca.pem"
+client_auth = "optional"
+
+# ── Database ─────────────────────────────────────────────────────────────
+[database]
+url = "sqlite:///var/lib/kipuka/kipuka.db?mode=rwc"
+
+# ── HSM (Kryoptic PKCS#11 Software Token) ────────────────────────────────
+[hsm]
+provider       = "kryoptic"
+library_path   = "/usr/lib/pkcs11/libkryoptic_pkcs11.so"
+pin            = "env:KIPUKA_HSM_PIN"
+token_label    = "kipuka-hsm"
+max_sessions   = 4
+
+# Generate /serverkeygen subscriber keys in the token rather than in
+# software.  Deliberately separate from the CA-key settings above: a
+# token that protects the CA key need not be on the enrollment path.
+serverkeygen   = true
+
+# ── Certificate Authority (HSM-backed) ───────────────────────────────────
+[ca]
+cert_file   = "/etc/kipuka/ca/ca.pem"
+key_file    = "/etc/kipuka/ca/ca-key.pem"
+pkcs11_uri  = "pkcs11:token=kipuka-hsm;object=kipuka-ca-key;type=private"
+validity_days   = 365
+hash_algorithm  = "sha256"
+common_name     = "Kipuka HSM Dev CA"
+organization    = "Kipuka Development"
+
+# ── EST Protocol ─────────────────────────────────────────────────────────
+[est]
+simpleenroll   = true
+simplereenroll = true
+csrattrs       = true
+fullcmc        = false
+serverkeygen   = true
+
+# Deliver the token-generated key as CMS EnvelopedData addressed to the
+# requester's certificate.  Requires the request to carry a client
+# certificate; kipuka refuses with 403 rather than falling back to
+# cleartext.  Run the verify script with EXPECT_ENCRYPTED=1.
+serverkeygen_encrypt_key = true
+serverkeygen_encryption_algorithm = "AES-256-GCM"
+
+# ── OTP Enrollment Authentication ────────────────────────────────────────
+[otp]
+enabled         = true
+storage_backend = "db"
+entropy_bits    = 128
+ttl_seconds     = 3600
+max_usage       = 1
+
+# ── Admin API ────────────────────────────────────────────────────────────
+[admin]
+enabled        = true
+auth_method    = "mtls"
+admin_ca_file  = "/etc/kipuka/ca/ca.pem"
+
+# ── Audit ────────────────────────────────────────────────────────────────
+[audit]
+enabled    = true
+# Audit records go to the database and to the process log.  A file
+# [audit].log_path is rejected by config validation (the file sink and
+# its rotation settings are unsupported); use the external logging sink.
+log_to_db  = true
+
+# ── Optional Features (disabled for local dev) ──────────────────────────
+
+# [coap]
+# enabled = false
+
+# [cms_est]
+# enabled = false
+
+# [star]
+# enabled = false
+
+# [ocsp]
+# enabled = false

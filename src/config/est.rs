@@ -139,6 +139,33 @@ pub struct EstConfig {
     #[serde(default)]
     pub serverkeygen: bool,
 
+    /// Return the server-generated private key encrypted, rather than as
+    /// cleartext `application/pkcs8` inside the TLS tunnel.
+    ///
+    /// When set, the private-key part of the `/serverkeygen` response is a CMS
+    /// EnvelopedData addressed to the requester's certificate, carried as
+    /// `application/pkcs7-mime; smime-type=server-generated-key`
+    /// (RFC 7030 §4.4.2). This gives the key confidentiality independent of
+    /// the transport, so it is not exposed to a TLS-terminating proxy or to
+    /// anything that logs response bodies.
+    ///
+    /// It requires a recipient key, so the request must carry a client
+    /// certificate — mTLS, or the CMS signer certificate on `/cms/serverkeygen`.
+    /// An OTP- or GSSAPI-authenticated request has no certificate to encrypt
+    /// to and is refused rather than silently answered in cleartext.
+    ///
+    /// Disabled by default, which preserves the cleartext-inside-TLS behaviour
+    /// RFC 7030 also permits.
+    #[serde(default)]
+    pub serverkeygen_encrypt_key: bool,
+
+    /// Content-encryption algorithm for `serverkeygen_encrypt_key`.
+    ///
+    /// Defaults to AES-256-GCM. Accepts the same algorithm names as the
+    /// CMS-EST layer.
+    #[serde(default = "default_serverkeygen_encryption")]
+    pub serverkeygen_encryption_algorithm: String,
+
     /// Enable the `/csrattrs` endpoint (RFC 7030 §4.5).
     #[serde(default = "bool_true")]
     pub csrattrs: bool,
@@ -293,6 +320,10 @@ fn bool_true() -> bool {
     true
 }
 
+fn default_serverkeygen_encryption() -> String {
+    "AES-256-GCM".to_string()
+}
+
 fn default_retry_after_secs() -> u64 {
     300
 }
@@ -313,6 +344,8 @@ impl Default for EstConfig {
             fullcmc: false,
             cmc_truststore_file: None,
             serverkeygen: false,
+            serverkeygen_encrypt_key: false,
+            serverkeygen_encryption_algorithm: default_serverkeygen_encryption(),
             csrattrs: true,
             default_profile: None,
             csr_attributes: Vec::new(),

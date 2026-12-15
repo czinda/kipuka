@@ -74,6 +74,20 @@ pub struct DogtagConfig {
     #[serde(default)]
     pub sskg_profile_id: Option<String>,
 
+    /// ML-KEM parameter sets the SSKG profile will generate, e.g.
+    /// `["ML-KEM-1024"]`.
+    ///
+    /// Dogtag 11.x's `serverKeygenUserKeyDefaultImpl` generated RSA and EC
+    /// only, so post-quantum subject keys were rejected outright.  Newer KRA
+    /// builds can archive ML-KEM, but the exact parameter sets depend on the
+    /// deployed profile, so they are opt-in rather than assumed.  A listed
+    /// parameter set is submitted to the profile as `keyType=ML-KEM` with
+    /// `keySize` set to the parameter set's bit strength (e.g. 1024).
+    ///
+    /// Empty (the default) keeps the conservative RSA/EC-only behaviour.
+    #[serde(default)]
+    pub sskg_ml_kem_parameter_sets: Vec<String>,
+
     /// HTTP request timeout in seconds.
     ///
     /// Applied to each individual HTTP request to the Dogtag REST API.

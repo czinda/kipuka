@@ -76,6 +76,14 @@ pub mod content_types {
     /// PKCS#8 private key: returned as part of `/serverkeygen`.
     pub const PKCS8: &str = "application/pkcs8";
 
+    /// Encrypted server-generated private key (RFC 7030 §4.4.2).
+    ///
+    /// Used for the private-key part of a `/serverkeygen` response when
+    /// `[est].serverkeygen_encrypt_key` is set: the part is a CMS
+    /// EnvelopedData addressed to the requester rather than cleartext PKCS#8.
+    pub const PKCS7_SERVER_GENERATED_KEY: &str =
+        "application/pkcs7-mime; smime-type=server-generated-key";
+
     /// Multipart/mixed: returned by `/serverkeygen` (cert + private key).
     pub const MULTIPART_MIXED: &str = "multipart/mixed";
 

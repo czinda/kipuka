@@ -103,9 +103,9 @@ impl kipuka_coap::EstHandler for CoapEstHandler {
                 handle_simplereenroll(payload, label, client_cert, &self.state)
             }
             EstOperation::CsrAttrs => handle_csrattrs(label, &self.state),
-            EstOperation::ServerKeygen => Err(CoapError::Internal(
-                "server key generation not yet implemented for CoAP transport".into(),
-            )),
+            EstOperation::ServerKeygen => {
+                handle_serverkeygen(payload, label, client_cert, &self.state)
+            }
         };
 
         // NIAP FAU_GEN.1: persist an audit event for every CoAP EST operation,
@@ -368,6 +368,186 @@ fn handle_simpleenroll(
             detail: format!(
                 "serial={} subject={}",
                 result.serial_number, result.subject_dn
+            ),
+        }),
+    })
+}
+
+/// Handle POST /skg — server-side key generation (RFC 9148 §5.5).
+///
+/// The server generates the key pair, certifies the resulting public key, and
+/// returns both the private key and the certificate in one `multipart/core`
+/// container (RFC 8710).
+///
+/// # Part ordering
+///
+/// The private key is sent first, then the certificate. The IETF hosts serving
+/// RFC 9148 are not reachable from the build environment, so this ordering was
+/// not re-checked against §5.5 at the time of writing; the integration test
+/// pins it so a correction is a single change here plus the test.
+///
+/// # Backend
+///
+/// This serves the local software/HSM key generation path. A Dogtag/KRA-backed
+/// CA label performs SSKG through the CA's own profile, which needs several
+/// awaits (enrollment, key search, key recovery); that path stays on the HTTP
+/// transport and is refused here rather than partially reimplemented.
+fn handle_serverkeygen(
+    csr_der: &[u8],
+    label: Option<&str>,
+    client_cert: Option<&ClientCertInfo>,
+    state: &Arc<AppState>,
+) -> Result<EstResponse, CoapError> {
+    if csr_der.is_empty() {
+        return Err(CoapError::InvalidMessage("empty CSR template".into()));
+    }
+
+    // Opt-in, exactly as on the HTTP transport.
+    if !state.config.est.serverkeygen {
+        return Err(CoapError::Forbidden(
+            "server-side key generation is not enabled on this server".into(),
+        ));
+    }
+
+    let label_ex = resolve_label(state, label)?;
+    let ca_id = label_ex.ca_id().to_string();
+
+    if state.dogtag.is_some() {
+        return Err(CoapError::Internal(
+            "server-side key generation for a Dogtag-backed CA is available over the \
+             HTTP transport only"
+                .into(),
+        ));
+    }
+
+    // Enrollment authorization (NIAP CA PP FDP_ACF.1): bind the names in the
+    // template to the authenticated DTLS identity, as the HTTP path does.
+    let identity = client_cert.map(|c| c.subject_dn.as_str()).unwrap_or("");
+    if let Err(reason) =
+        crate::auth::enroll_authz::authorize_csr_der(csr_der, identity, &label_ex.enroll_policy())
+    {
+        tracing::warn!(
+            ca_id = %ca_id,
+            identity = %identity,
+            %reason,
+            "coap serverkeygen rejected: CSR template not authorized for requester"
+        );
+        return Err(CoapError::Forbidden(format!(
+            "enrollment not authorized: {reason}"
+        )));
+    }
+
+    // Key type comes from the template's SPKI; an algorithm this server will
+    // not generate is a client error, never a silent substitution.
+    let key_type = crate::routes::serverkeygen::negotiate_key_type(csr_der)
+        .map_err(|e| CoapError::InvalidMessage(e.to_string()))?;
+
+    let keygen_config = crate::routes::serverkeygen::keygen_config(state);
+    let keygen_result =
+        crate::ca::keygen::generate_key_pair(&key_type, &keygen_config, state.hsm.as_deref())
+            .map_err(|e| CoapError::Internal(format!("key generation failed: {e}")))?;
+
+    let new_csr_der = crate::routes::serverkeygen::build_keygen_csr(
+        csr_der,
+        &keygen_result.public_key_der,
+        &keygen_result.private_key_der,
+    )
+    .map_err(|e| CoapError::Internal(format!("CSR construction failed: {e}")))?;
+
+    let ca = state
+        .get_ca(&ca_id)
+        .ok_or_else(|| CoapError::Internal(format!("CA not found for id={ca_id}")))?;
+    let ca_cfg = state
+        .config
+        .cas
+        .iter()
+        .find(|c| c.id == ca_id)
+        .ok_or_else(|| CoapError::Internal(format!("CA config not found for id={ca_id}")))?;
+
+    let resolved_key = crate::ca::issue::resolve_signing_key_sync(ca_cfg, state.hsm.as_ref())
+        .map_err(|e| CoapError::Internal(format!("signing key resolution failed: {e}")))?;
+
+    let profile = crate::ca::issue::EnrollmentProfile {
+        max_validity_days: ca
+            .validity_days
+            .min(crate::ca::issue::cab_forum_max_validity_days()),
+        ..crate::ca::issue::EnrollmentProfile::default()
+    };
+
+    let result = crate::ca::issue::issue_certificate(
+        &new_csr_der,
+        &profile,
+        &ca.cert_der,
+        resolved_key.as_signing_key(),
+        &ca.hash_algorithm,
+        ca.ocsp_url.as_deref(),
+        ca.crl_url.as_deref(),
+    )
+    .map_err(|e| {
+        let msg = format!("certificate issuance failed: {e}");
+        if e.is_client_error() {
+            CoapError::InvalidMessage(msg)
+        } else {
+            CoapError::Internal(msg)
+        }
+    })?;
+
+    tokio::runtime::Handle::try_current()
+        .map_err(|_| CoapError::Internal("CoAP runtime unavailable".into()))?
+        .block_on(crate::ca::issue::persist_certificate(
+            state,
+            &ca_id,
+            &profile.name,
+            &result,
+        ))
+        .map_err(|e| CoapError::Internal(e.to_string()))?;
+
+    let pkcs7_der = crate::routes::cacerts::build_certs_only_pkcs7(std::slice::from_ref(
+        &result.certificate_der,
+    ))
+    .map_err(|e| CoapError::Internal(format!("PKCS#7 wrap failed: {e}")))?;
+
+    let payload = kipuka_coap::multipart::encode_multipart_core(&[
+        (
+            kipuka_coap::content_format::APPLICATION_PKCS8,
+            keygen_result.private_key_der.as_slice(),
+        ),
+        (
+            kipuka_coap::content_format::APPLICATION_PKCS7_MIME_CERTS_ONLY,
+            &pkcs7_der,
+        ),
+    ]);
+
+    tokio::runtime::Handle::try_current()
+        .map_err(|_| CoapError::Internal("CoAP runtime unavailable".into()))?
+        .block_on(crate::db::enrollment::record_server_generated_key(
+            state,
+            &ca_id,
+            label,
+            "Dtls",
+            identity,
+            csr_der,
+            &key_type,
+            &crate::db::enrollment::KeyArchival::NotArchived,
+        ))
+        .map_err(|e| CoapError::Internal(e.to_string()))?;
+
+    tracing::info!(
+        ca_id = %ca_id,
+        serial = %result.serial_number,
+        subject = %result.subject_dn,
+        key_type = ?key_type,
+        "CoAP serverkeygen: key generated and certificate issued"
+    );
+
+    Ok(EstResponse {
+        payload,
+        content_format: kipuka_coap::content_format::MULTIPART_CORE,
+        audit_event: Some(AuditInfo {
+            event_type: "coap_serverkeygen".into(),
+            detail: format!(
+                "serial={} subject={} key_type={:?}",
+                result.serial_number, result.subject_dn, key_type
             ),
         }),
     })

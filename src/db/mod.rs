@@ -9,6 +9,7 @@
 //! on SQLite should go through [`begin_write`] rather than `pool.begin()`
 //! to avoid `SQLITE_BUSY_SNAPSHOT` in WAL mode.
 
+pub mod enrollment;
 pub mod schema;
 
 use crate::config::DbConfig;

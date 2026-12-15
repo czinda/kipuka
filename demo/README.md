@@ -23,11 +23,13 @@ mocked or faked.
 | 6 | Tamper-evident audit hash chain (+ verifier unit tests) | NIAP FAU_STG.1 |
 | 7 | STAR order lifecycle: create (201 + first cert), fetch current cert (plain GET), renewal history, cancel (204), fetch refused (410 — implicit revocation) | RFC 8739 model over EST |
 
-The **roadmap** act (8) names capabilities that exist in the tree but are **not
-wired at runtime today** (Multi-CA HA, EST-coaps DTLS, server-side keygen,
-`/fullcmc`, CMS-EST, PQC issuance, OTP auth). These are presented only as
-roadmap, never demonstrated — see the repo's `CLAUDE.md`
-status legend and tracking issues #9–#26.
+The **roadmap** act (8) names capabilities that the demo does not exercise. Some
+are genuinely **not wired at runtime today** (EST-coaps DTLS, PQC issuance on the
+direct-signing path); others are wired but off by default or simply outside the
+demo's scope (Multi-CA HA needs `[ha].enabled`; `/serverkeygen` needs
+`[est].serverkeygen`; `/fullcmc` needs `[est].fullcmc`; CMS-EST and OTP
+authentication are live). These are presented only as roadmap, never
+demonstrated — see the repo's `CLAUDE.md` status legend and its tracking issues.
 
 ## Prerequisites
 

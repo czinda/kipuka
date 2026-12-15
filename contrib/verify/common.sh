@@ -18,8 +18,12 @@ failed=0
 skipped=0
 
 # ── API configuration ──────────────────────────────────────────────────
-export EST_URL="https://localhost:9443/.well-known/est"
-export ADMIN_URL="https://localhost:9443/admin"
+# Honour a caller-supplied base URL so one script can be pointed at a
+# second instance (e.g. a profile with the endpoint under test disabled).
+KIPUKA_BASE_URL="${KIPUKA_BASE_URL:-https://localhost:9443}"
+export KIPUKA_BASE_URL
+export EST_URL="${EST_URL:-${KIPUKA_BASE_URL}/.well-known/est}"
+export ADMIN_URL="${ADMIN_URL:-${KIPUKA_BASE_URL}/admin}"
 ADMIN_AUTH=(-H "Authorization: Bearer admin-dev-token")
 CA_CERT="$(cd "$(dirname "$0")/../local-dev" && pwd)/ca/ca.pem"
 export CA_CERT
@@ -157,15 +161,29 @@ generate_otp() {
     else
         payload="{\"entity_id\": \"$entity_id\"}"
     fi
-    local response
+    local response code body
     response=$(curl -sk "${ADMIN_AUTH[@]}" \
         -X POST "$ADMIN_URL/otp/generate" \
         -H "Content-Type: application/json" \
         -d "$payload" \
         -w "\n%{http_code}")
-    local code body
     code=$(echo "$response" | tail -1)
     body=$(echo "$response" | sed '$d')
+
+    # Profiles with [admin].auth_method = "mtls" reject the bearer token.
+    # Retry with the agent client certificate before giving up, so the
+    # same verify script works against both admin auth modes.
+    if [[ ! "$code" =~ ^2 ]] && [[ -r "$AGENT_CERT" && -r "$AGENT_KEY" ]]; then
+        response=$(curl -sk --cacert "$CA_CERT" \
+            --cert "$AGENT_CERT" --key "$AGENT_KEY" \
+            -X POST "$ADMIN_URL/otp/generate" \
+            -H "Content-Type: application/json" \
+            -d "$payload" \
+            -w "\n%{http_code}")
+        code=$(echo "$response" | tail -1)
+        body=$(echo "$response" | sed '$d')
+    fi
+
     echo "$body"
     return 0
 }

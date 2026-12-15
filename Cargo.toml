@@ -39,8 +39,16 @@ hyper-util = { version = "0.1", features = ["tokio", "server-auto", "http1", "ht
 tokio = { version = "1", features = ["full"] }
 
 # TLS
-rustls = { version = "0.23", features = ["ring"] }
-tokio-rustls = "0.26"
+# The rustls provider is ring, installed in src/main.rs and
+# kipuka-util::tls.  rustls 0.23 enables aws-lc-rs by default, which
+# builds aws-lc-sys (a large C build) and links a second crypto
+# implementation that nothing calls -- so default features are off and
+# the rest of the default set is listed explicitly.
+rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
+# Same reason as rustls above: tokio-rustls defaults to aws_lc_rs, which
+# would re-enable rustls/aws_lc_rs through feature unification however
+# rustls itself is declared.  Mirror the default set with ring.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
 rustls-pemfile = "2"
 rustls-native-ossl = "0.1.13"
 
@@ -67,6 +75,7 @@ sha2 = "0.11"
 hmac = "0.13"
 hex = "0.4"
 subtle = "2"
+zeroize = "1"
 
 # Error handling
 thiserror = "2"
@@ -79,7 +88,13 @@ time = "0.3"
 # HTTP client
 # native-tls: OpenSSL 3.5+ handles ML-DSA-87 cert parsing + TLS.
 # DO NOT add rustls-tls here — it conflicts with kipuka-dogtag's native-tls.
-reqwest = { version = "0.13", features = ["native-tls"] }
+# default-features = false drops only reqwest's "default-tls", which is
+# an alias for its rustls stack and drags in aws-lc-rs (and so a large
+# aws-lc-sys C build) for a TLS backend nothing here uses -- this crate
+# talks TLS through native-tls.  The other defaults (charset, http2,
+# system-proxy) are kept so behaviour is otherwise unchanged.
+# kipuka-cli and kipuka-dogtag already declare reqwest this way.
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "charset", "http2", "system-proxy"] }
 
 # Interactive secrets
 rpassword = "7"
@@ -152,6 +167,7 @@ sha2.workspace = true
 hmac.workspace = true
 hex.workspace = true
 subtle.workspace = true
+zeroize.workspace = true
 thiserror.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
@@ -174,6 +190,6 @@ backend-mariadb = []
 gssapi = ["dep:libgssapi"]
 
 [dev-dependencies]
-reqwest = { version = "0.13", features = ["native-tls", "json"] }  # json feature only for tests; version must track the main reqwest dep
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "charset", "http2", "system-proxy", "json"] }  # json feature only for tests; version and default-features must track the main reqwest dep
 tempfile = "3"
 kipuka-coap.workspace = true  # direct handler tests (FDP_ACF.1 enforcement over CoAP)
