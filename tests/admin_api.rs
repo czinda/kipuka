@@ -47,7 +47,6 @@ async fn otp_generate_returns_token() {
 }
 
 /// GET /admin/otp lists active OTP tokens.
-#[ignore = "stub: requires full server wiring"]
 #[tokio::test]
 async fn otp_list_returns_array() {
     let server = TestServer::start().await;
@@ -67,20 +66,35 @@ async fn otp_list_returns_array() {
     }
 }
 
-/// DELETE /admin/otp/{id} revokes an OTP.
-#[ignore = "stub: requires full server wiring"]
+/// DELETE /admin/otp/{id} for an absent id returns 404.
 #[tokio::test]
 async fn otp_revoke_nonexistent_returns_404() {
     let server = TestServer::start().await;
     let client = TestClient::new(&server.base_url());
 
+    // A well-formed id that no row carries. The earlier version of this test
+    // sent "nonexistent-id-12345", which the handler rejects as a malformed
+    // id (400) before it ever looks the row up, so it never reached the
+    // not-found path it claimed to cover.
+    let resp = client.admin_delete("otp/999999").await;
+    let status = resp.status().as_u16();
+    assert_eq!(
+        status, 404,
+        "revoking an absent OTP id must return 404, got: {status}"
+    );
+}
+
+/// DELETE /admin/otp/{id} with a non-numeric id returns 400.
+#[tokio::test]
+async fn otp_revoke_malformed_id_returns_400() {
+    let server = TestServer::start().await;
+    let client = TestClient::new(&server.base_url());
+
     let resp = client.admin_delete("otp/nonexistent-id-12345").await;
     let status = resp.status().as_u16();
-
-    // Non-existent OTP should return 404
-    assert!(
-        status == 404 || status == 200,
-        "revoking non-existent OTP should return 404 (or 200 if idempotent), got: {status}"
+    assert_eq!(
+        status, 400,
+        "an OTP id that is not an integer must be a bad request, got: {status}"
     );
 }
 
@@ -148,7 +162,6 @@ async fn otp_full_lifecycle() {
 // ── CA Management ───────────────────────────────────────────────────────────
 
 /// GET /admin/cas lists all configured CAs.
-#[ignore = "stub: requires full server wiring"]
 #[tokio::test]
 async fn cas_list_returns_configured_cas() {
     let server = TestServer::start().await;
@@ -173,7 +186,6 @@ async fn cas_list_returns_configured_cas() {
 }
 
 /// GET /admin/cas/{id} returns details for a specific CA.
-#[ignore = "stub: requires full server wiring"]
 #[tokio::test]
 async fn cas_get_default_ca() {
     let server = TestServer::start().await;
@@ -190,7 +202,6 @@ async fn cas_get_default_ca() {
 }
 
 /// GET /admin/cas/{id} for unknown CA returns 404.
-#[ignore = "stub: requires full server wiring"]
 #[tokio::test]
 async fn cas_get_unknown_returns_404() {
     let server = TestServer::start().await;
@@ -207,7 +218,6 @@ async fn cas_get_unknown_returns_404() {
 // ── System Health ───────────────────────────────────────────────────────────
 
 /// GET /admin/health returns system health status.
-#[ignore = "stub: requires full server wiring"]
 #[tokio::test]
 async fn health_returns_status() {
     let server = TestServer::start().await;
@@ -229,7 +239,6 @@ async fn health_returns_status() {
 }
 
 /// GET /admin/health/db returns database connectivity status.
-#[ignore = "stub: requires full server wiring"]
 #[tokio::test]
 async fn health_db_returns_status() {
     let server = TestServer::start().await;
@@ -245,7 +254,6 @@ async fn health_db_returns_status() {
 }
 
 /// GET /admin/health/ca returns CA backend health.
-#[ignore = "stub: requires full server wiring"]
 #[tokio::test]
 async fn health_ca_returns_status() {
     let server = TestServer::start().await;
@@ -261,7 +269,6 @@ async fn health_ca_returns_status() {
 }
 
 /// GET /admin/health/hsm returns HSM connectivity status.
-#[ignore = "stub: requires full server wiring"]
 #[tokio::test]
 async fn health_hsm_returns_status() {
     let server = TestServer::start().await;
@@ -280,7 +287,6 @@ async fn health_hsm_returns_status() {
 // ── Certificate Management ──────────────────────────────────────────────────
 
 /// GET /admin/certs lists issued certificates.
-#[ignore = "stub: requires full server wiring"]
 #[tokio::test]
 async fn certs_list_returns_array() {
     let server = TestServer::start().await;
@@ -301,30 +307,31 @@ async fn certs_list_returns_array() {
 }
 
 /// POST /admin/certs/{serial}/revoke for unknown serial returns 404.
-#[ignore = "stub: requires full server wiring"]
 #[tokio::test]
 async fn certs_revoke_unknown_serial_returns_404() {
     let server = TestServer::start().await;
     let client = TestClient::new(&server.base_url());
 
+    // `reason` is an RFC 5280 §5.3.1 numeric code, not a name; the earlier
+    // version of this test sent "keyCompromise" and got the 422 that a
+    // body which will not deserialize earns, never reaching the handler.
     let resp = client
         .admin_post(
             "certs/DEADBEEF01234567/revoke",
-            &serde_json::json!({"reason": "keyCompromise"}),
+            &serde_json::json!({"reason": 1}),
         )
         .await;
 
     let status = resp.status().as_u16();
-    assert!(
-        status == 404 || status == 400,
-        "revoking unknown serial should return 404 or 400, got: {status}"
+    assert_eq!(
+        status, 404,
+        "revoking an unknown serial must return 404, got: {status}"
     );
 }
 
 // ── Admin Authentication ────────────────────────────────────────────────────
 
 /// Admin endpoints without auth return 401.
-#[ignore = "stub: requires full server wiring"]
 #[tokio::test]
 async fn admin_no_auth_returns_401() {
     let server = TestServer::start().await;
@@ -350,7 +357,6 @@ async fn admin_no_auth_returns_401() {
 }
 
 /// Admin endpoints with invalid Bearer token return 401.
-#[ignore = "stub: requires full server wiring"]
 #[tokio::test]
 async fn admin_invalid_token_returns_401() {
     let server = TestServer::start().await;
