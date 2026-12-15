@@ -420,7 +420,7 @@ misleading "unsupported key type". **Report upstream to synta.**
 Repo contradiction to settle: `providers/kryoptic.rs:3,19,23` calls Kryoptic "FIPS 140-3
 validated"; `docs/compliance/hsm-compatibility.md:161` says it is not.
 
-### 6.4 CNSA 1.0 (#20) — 31–46 h; #21 deferred (§5)
+### 6.4 CNSA 1.0 and 2.0 (#20) — 31–46 h; #21 deferred (§5)
 
 Hook `check_cnsa_profile` into **`issue_verified_request`** (`src/ca/issue.rs:461-481`), after
 `check_key_size`, so CRMF inherits it. Reuse `IssuanceError::AlgorithmNotAllowed`
@@ -446,6 +446,59 @@ check)", so **`allow_composite_ml_dsa = false` rejects nothing today.** Also sta
 Several CNSA constants (`saltLength = 48`, exact keyUsage sets, RSA exponent) could not be
 verified against spec text. Build the mechanism, mark each constant `[CHECK]` inline, and
 ship with the audit mode as the recommended first deployment.
+
+#### DONE — commits `86602f6` (CNSA 1.0) and `<pending>` (CNSA 2.0)
+
+**CNSA 1.0.** `check_cnsa_profile` is called from `issue_verified_request` immediately after
+`check_key_size`, so every direct-signing path and CRMF inherit it. Key-size failures are
+reported first, as the narrower reason. Violations return
+`IssuanceError::AlgorithmNotAllowed` → 400 → `enroll.reject`.
+
+The config shape shipped was **not** the one planned above. `CnsaMode { Off, Audit, Enforce }`
+says how strictly a suite applies; *which* suite is a separate field. That split was forced by
+CNSA 2.0 (below) and is the better shape regardless: the modes are orthogonal to the suites.
+
+**The trap was real.** `EnrollmentProfile::for_enrollment(est, ca_validity_days,
+label_max_validity_days)` is now the single constructor, and all nine routes use it;
+`tests/operations_regression.rs::every_enrollment_route_builds_its_profile_from_config`
+asserts no route reverts to `::default()`. Without this the setting would have reached no
+request.
+
+A harness divergence surfaced while testing: `TestCa::to_ca_state` hardcoded
+`hash_algorithm: "sha256"` and ignored the config, so two conforming requests were rejected
+for the CA's hash. `to_ca_state_from(ca_config)` now mirrors `main.rs`, ML-DSA override
+included. That bug would have hidden any future check that reads CA config.
+
+Constants marked `[CHECK]` inline, unverified against spec text here: the RSA exponent
+mandate, and RSASSA-PSS parameters (a PSS request passes on its OID alone — the SHA-384
+pairing and 48-byte salt are not checked).
+
+**CNSA 2.0.** Added as a second, independent setting rather than another `CnsaMode` variant.
+`[est].cnsa_1_0` and `[est].cnsa_2_0` each take `off`/`audit`/`enforce`, because enforcing 1.0
+while *auditing* 2.0 is the NSA migration path and a single field cannot express it.
+`Config::validate` refuses both set to `enforce`: the suites admit disjoint algorithms, so
+that config rejects every enrollment it will ever see, silently, one 400 at a time.
+
+The 2.0 profile admits **ML-DSA-87** (`2.16.840.1.101.3.4.3.19`) and **ML-KEM-1024**
+(`2.16.840.1.101.3.4.4.3`) only — Category 5. ML-DSA-44/65 and ML-KEM-512/768 are refused,
+which is narrower than `allowed_ml_dsa_levels` (all three ML-DSA levels by default). The CA
+hash must be sha384, sha512 or **`none`**; `none` is in the list because `main.rs` records it
+for an ML-DSA CA key, so refusing it would refuse exactly the CAs able to issue under this
+suite. LMS/XMSS are firmware-signing, out of scope. Composite ML-DSA is **refused**, marked
+`[CHECK]`: whether 2.0 admits a composite pairing ML-DSA-87 with a classical algorithm could
+not be settled from the text available here, and refusing is the conservative reading.
+
+**Honest caveat.** `cnsa_2_0 = "enforce"` would reject everything a software-only kipuka can
+issue: synta gates its ML-DSA arms on `cfg(ossl_mldsa)` (OpenSSL ≥3.3) while ML-DSA needs 3.5,
+and no provider advertises the mechanisms (#13). It needs an ML-DSA-capable token. So the
+*acceptance* path has no end-to-end test — there is no conforming request to enroll. It is
+covered by nine unit tests in `src/ca/issue.rs::cnsa2_tests` over synthetic CSRs built from
+DER directly (the profile check reads encoded algorithm identifiers and verifies no
+signature; proof of possession is a separate check at the chokepoint). The *rejection* path
+is covered end to end in `tests/cnsa_profile.rs`.
+
+24 tests in all: 15 in `tests/cnsa_profile.rs`, 9 unit. Each was confirmed to fail against the
+defective code — reverting the 2.0 dispatch and the validate check fails exactly three.
 
 ### 6.5 CMP `genm` (#15) and CRMF on `/fullcmc` (#16) — 44 h (18 h cut scope)
 

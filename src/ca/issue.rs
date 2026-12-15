@@ -356,12 +356,24 @@ pub struct EnrollmentProfile {
     #[serde(default)]
     pub must_staple: bool,
 
-    /// How strictly the CNSA Suite certificate profile (RFC 8603) applies
+    /// How strictly the CNSA 1.0 certificate profile (RFC 8603) applies
     /// to requests issued under this profile.
     ///
     /// Default: [`CnsaMode::Off`](crate::config::CnsaMode::Off).
     #[serde(default)]
-    pub cnsa_mode: crate::config::CnsaMode,
+    pub cnsa_1_0: crate::config::CnsaMode,
+
+    /// How strictly the CNSA 2.0 (post-quantum) certificate profile
+    /// applies to requests issued under this profile.
+    ///
+    /// Separate from `cnsa_1_0` because the two suites admit disjoint
+    /// algorithms: a deployment migrating from one to the other needs to
+    /// enforce 1.0 while measuring how many subscribers could already
+    /// satisfy 2.0.
+    ///
+    /// Default: [`CnsaMode::Off`](crate::config::CnsaMode::Off).
+    #[serde(default)]
+    pub cnsa_2_0: crate::config::CnsaMode,
 }
 
 impl Default for EnrollmentProfile {
@@ -389,7 +401,8 @@ impl Default for EnrollmentProfile {
             allow_composite_ml_dsa: true,
             require_dual_cert: false,
             must_staple: false,
-            cnsa_mode: crate::config::CnsaMode::Off,
+            cnsa_1_0: crate::config::CnsaMode::Off,
+            cnsa_2_0: crate::config::CnsaMode::Off,
         }
     }
 }
@@ -402,7 +415,7 @@ impl EnrollmentProfile {
     /// this, each of the nine call sites built one from
     /// [`Default::default`] and overrode `max_validity_days` alone, so a
     /// field added to the struct reached no request — which is how
-    /// `[est].cnsa_mode` would have been dead on arrival.
+    /// `[est].cnsa_1_0` would have been dead on arrival.
     ///
     /// `label_max_validity_days` is the label's own override, if it set
     /// one; `ca_validity_days` is the CA's default. The shorter of that
@@ -416,7 +429,8 @@ impl EnrollmentProfile {
             max_validity_days: label_max_validity_days
                 .unwrap_or(ca_validity_days)
                 .min(cab_forum_max_validity_days()),
-            cnsa_mode: est.cnsa_mode,
+            cnsa_1_0: est.cnsa_1_0,
+            cnsa_2_0: est.cnsa_2_0,
             ..Self::default()
         }
     }
@@ -1056,14 +1070,7 @@ fn cnsa_profile_violations(csr_der: &[u8], hash_algorithm: &str) -> Vec<String> 
     }
 
     // ── Request signature algorithm ──────────────────────────────────────
-    let signature_oid = csr
-        .signature_algorithm
-        .algorithm
-        .components()
-        .iter()
-        .map(|c| c.to_string())
-        .collect::<Vec<_>>()
-        .join(".");
+    let signature_oid = oid_to_string(&csr.signature_algorithm.algorithm);
     if !CNSA_SIGNATURE_OIDS
         .iter()
         .any(|(oid, _)| *oid == signature_oid)
@@ -1087,41 +1094,204 @@ fn cnsa_profile_violations(csr_der: &[u8], hash_algorithm: &str) -> Vec<String> 
     violations
 }
 
-/// Apply [`cnsa_profile_violations`] according to the profile's mode.
+/// ML-DSA-87: the only signature parameter set CNSA 2.0 admits.
+///
+/// ML-DSA-44 and ML-DSA-65 are FIPS 204 parameter sets and kipuka's own
+/// `allowed_ml_dsa_levels` accepts all three by default, so CNSA 2.0 is
+/// a genuine narrowing rather than a restatement.
+const CNSA2_ML_DSA_OID: &str = "2.16.840.1.101.3.4.3.19";
+
+/// ML-KEM-1024: the only key-establishment parameter set CNSA 2.0
+/// admits.
+const CNSA2_ML_KEM_OID: &str = "2.16.840.1.101.3.4.4.3";
+
+/// Hashes CNSA 2.0 admits, as kipuka names hashes in config.
+///
+/// `"none"` is in the list because an ML-DSA CA key signs with ML-DSA's
+/// own internal hashing and `main.rs` sets `hash_algorithm` to `"none"`
+/// for one. Rejecting `"none"` would reject every ML-DSA CA — that is,
+/// exactly the CAs that can issue what this suite requires.
+const CNSA2_HASHES: &[&str] = &["sha384", "sha512", "none"];
+
+/// Check a request against the CNSA 2.0 certificate profile.
+///
+/// CNSA 2.0 is the post-quantum suite. For certificates it admits
+/// ML-DSA-87 as the signature algorithm and ML-KEM-1024 for key
+/// establishment, each at FIPS Category 5 only. Every classical
+/// algorithm CNSA 1.0 admits — P-384, RSA-3072 — is outside it, which is
+/// why the two suites have separate settings and cannot both be
+/// enforced.
+///
+/// LMS and XMSS (SP 800-208) are in CNSA 2.0 for firmware and software
+/// signing, not for X.509 subscriber certificates, so they are out of
+/// scope here.
+///
+/// `[CHECK]` — composite ML-DSA (the `id-alg` sub-arcs kipuka issues
+/// under, see `keygen::composite_sub_arc`) is **refused** by this
+/// profile. Whether CNSA 2.0 admits a composite that pairs ML-DSA-87
+/// with a classical algorithm could not be settled from the text
+/// available in this environment; refusing is the conservative reading,
+/// and a deployment that needs composites should run `audit` until this
+/// is confirmed.
+///
+/// Returns the reasons the request does not conform, empty when it does.
+fn cnsa2_profile_violations(csr_der: &[u8], hash_algorithm: &str) -> Vec<String> {
+    let mut violations = Vec::new();
+
+    let csr = match synta_certificate::csr::CertificationRequest::from_der(csr_der) {
+        Ok(csr) => csr,
+        Err(e) => {
+            return vec![format!("CSR could not be parsed for CNSA 2.0 checks: {e}")];
+        }
+    };
+
+    // ── Subject public key ───────────────────────────────────────────────
+    //
+    // Matched on the algorithm OID rather than through
+    // `decode_public_key_info`, because that reports an ML-DSA key as
+    // `Unknown` and would lose the parameter set — which is the whole
+    // distinction CNSA 2.0 draws.
+    let key_oid = oid_to_string(
+        &csr.certification_request_info
+            .subject_pkinfo
+            .algorithm
+            .algorithm,
+    );
+    if key_oid != CNSA2_ML_DSA_OID && key_oid != CNSA2_ML_KEM_OID {
+        violations.push(format!(
+            "{} subject key: CNSA 2.0 admits only ML-DSA-87 ({CNSA2_ML_DSA_OID}) \
+             and ML-KEM-1024 ({CNSA2_ML_KEM_OID})",
+            algorithm_label(&key_oid)
+        ));
+    }
+
+    // ── Request signature algorithm ──────────────────────────────────────
+    //
+    // The same OID serves as both key and signature algorithm for
+    // ML-DSA, so there is one value to admit.
+    let signature_oid = oid_to_string(&csr.signature_algorithm.algorithm);
+    if signature_oid != CNSA2_ML_DSA_OID {
+        violations.push(format!(
+            "request signed with {}: CNSA 2.0 admits only ML-DSA-87 \
+             ({CNSA2_ML_DSA_OID})",
+            algorithm_label(&signature_oid)
+        ));
+    }
+
+    // ── The CA's own signing hash ────────────────────────────────────────
+    if !CNSA2_HASHES
+        .iter()
+        .any(|h| hash_algorithm.eq_ignore_ascii_case(h))
+    {
+        violations.push(format!(
+            "CA signs with {hash_algorithm}: CNSA 2.0 admits only {}, so this is a \
+             server configuration fault, not a fault in the request",
+            CNSA2_HASHES.join(", ")
+        ));
+    }
+
+    violations
+}
+
+/// Render an OID as dotted decimal.
+fn oid_to_string(oid: &synta::ObjectIdentifier) -> String {
+    oid.components()
+        .iter()
+        .map(|c| c.to_string())
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+/// Name an algorithm OID for a violation message, falling back to the
+/// dotted form when it is not one kipuka knows.
+fn algorithm_label(oid: &str) -> String {
+    const NAMES: &[(&str, &str)] = &[
+        ("1.2.840.113549.1.1.1", "RSA"),
+        ("1.2.840.113549.1.1.10", "RSASSA-PSS"),
+        ("1.2.840.113549.1.1.11", "sha256WithRSAEncryption"),
+        ("1.2.840.113549.1.1.12", "sha384WithRSAEncryption"),
+        ("1.2.840.10045.2.1", "ECDSA"),
+        ("1.2.840.10045.4.3.2", "ecdsa-with-SHA256"),
+        ("1.2.840.10045.4.3.3", "ecdsa-with-SHA384"),
+        ("1.3.101.112", "Ed25519"),
+        ("2.16.840.1.101.3.4.3.17", "ML-DSA-44"),
+        ("2.16.840.1.101.3.4.3.18", "ML-DSA-65"),
+        ("2.16.840.1.101.3.4.3.19", "ML-DSA-87"),
+        ("2.16.840.1.101.3.4.4.1", "ML-KEM-512"),
+        ("2.16.840.1.101.3.4.4.2", "ML-KEM-768"),
+        ("2.16.840.1.101.3.4.4.3", "ML-KEM-1024"),
+    ];
+    match NAMES.iter().find(|(o, _)| *o == oid) {
+        Some((_, name)) => format!("{name} ({oid})"),
+        None => oid.to_string(),
+    }
+}
+
+/// Apply the CNSA profiles according to the profile's per-suite modes.
+///
+/// Each suite is checked on its own, so a deployment can enforce one
+/// while auditing the other. `Config::validate` refuses to enforce both
+/// at once, because no key satisfies both.
 fn check_cnsa_profile(
     csr_der: &[u8],
     profile: &EnrollmentProfile,
     hash_algorithm: &str,
 ) -> Result<(), IssuanceError> {
-    if !profile.cnsa_mode.checks() {
+    apply_cnsa_suite(
+        profile.cnsa_1_0,
+        "CNSA 1.0 Suite (RFC 8603)",
+        "cnsa_1_0",
+        profile,
+        || cnsa_profile_violations(csr_der, hash_algorithm),
+    )?;
+    apply_cnsa_suite(
+        profile.cnsa_2_0,
+        "CNSA 2.0 Suite",
+        "cnsa_2_0",
+        profile,
+        || cnsa2_profile_violations(csr_der, hash_algorithm),
+    )
+}
+
+/// Reject, record or ignore one suite's violations, per its mode.
+fn apply_cnsa_suite(
+    mode: crate::config::CnsaMode,
+    suite: &str,
+    setting: &str,
+    profile: &EnrollmentProfile,
+    violations: impl FnOnce() -> Vec<String>,
+) -> Result<(), IssuanceError> {
+    if !mode.checks() {
         return Ok(());
     }
 
-    let violations = cnsa_profile_violations(csr_der, hash_algorithm);
+    let violations = violations();
     if violations.is_empty() {
-        debug!(profile = %profile.name, "request conforms to the CNSA Suite profile");
+        debug!(profile = %profile.name, suite, "request conforms to the CNSA profile");
         return Ok(());
     }
 
     let detail = violations.join("; ");
-    if profile.cnsa_mode.enforces() {
+    if mode.enforces() {
         warn!(
             profile = %profile.name,
+            suite,
             violations = %detail,
-            "enrollment rejected: does not conform to the CNSA Suite profile"
+            "enrollment rejected: does not conform to the CNSA profile"
         );
         return Err(IssuanceError::AlgorithmNotAllowed {
             algorithm: detail,
-            profile: format!("{} (CNSA Suite, RFC 8603)", profile.name),
+            profile: format!("{} ({suite})", profile.name),
         });
     }
 
     // Audit mode: say what enforcement would have refused, and issue.
     warn!(
         profile = %profile.name,
+        suite,
         violations = %detail,
-        "CNSA Suite profile not met; issuing anyway because [est].cnsa_mode is \
-         \"audit\""
+        "CNSA profile not met; issuing anyway because [est].{} is \"audit\"",
+        setting
     );
     Ok(())
 }
@@ -1838,5 +2008,208 @@ mod composite_arc_tests {
     #[test]
     fn bare_arc_matches_fail_closed() {
         assert!(is_composite_ml_dsa(ID_ALG));
+    }
+}
+
+/// CNSA 2.0 profile checks over synthetic requests.
+///
+/// These build the CSR's DER directly rather than with OpenSSL, because
+/// the only subject keys CNSA 2.0 admits are ML-DSA-87 and ML-KEM-1024,
+/// and this build cannot generate either: synta gates its ML-DSA arms on
+/// `cfg(ossl_mldsa)` (OpenSSL 3.3+) while ML-DSA needs 3.5, and no HSM
+/// provider advertises the mechanisms (#13).  The signatures here are
+/// therefore not real — `cnsa2_profile_violations` is a profile check
+/// over encoded algorithm identifiers and never verifies one.  Proof of
+/// possession is a separate check at the chokepoint, which is where an
+/// unverifiable signature is caught.
+#[cfg(test)]
+mod cnsa2_tests {
+    use super::*;
+
+    /// Encode one DER TLV.
+    fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
+        let mut out = vec![tag];
+        let len = content.len();
+        if len < 0x80 {
+            out.push(len as u8);
+        } else {
+            let bytes = len.to_be_bytes();
+            let first = bytes.iter().position(|b| *b != 0).unwrap();
+            let significant = &bytes[first..];
+            out.push(0x80 | significant.len() as u8);
+            out.extend_from_slice(significant);
+        }
+        out.extend_from_slice(content);
+        out
+    }
+
+    /// Encode an OID's arcs into a DER OBJECT IDENTIFIER.
+    fn oid(arcs: &[u32]) -> Vec<u8> {
+        let mut content = vec![(arcs[0] * 40 + arcs[1]) as u8];
+        for arc in &arcs[2..] {
+            let mut base128 = Vec::new();
+            let mut value = *arc;
+            loop {
+                base128.push((value & 0x7f) as u8);
+                value >>= 7;
+                if value == 0 {
+                    break;
+                }
+            }
+            base128.reverse();
+            let last = base128.len() - 1;
+            for (i, byte) in base128.iter().enumerate() {
+                content.push(if i == last { *byte } else { *byte | 0x80 });
+            }
+        }
+        tlv(0x06, &content)
+    }
+
+    const ML_DSA_87: &[u32] = &[2, 16, 840, 1, 101, 3, 4, 3, 19];
+    const ML_DSA_65: &[u32] = &[2, 16, 840, 1, 101, 3, 4, 3, 18];
+    const ML_KEM_1024: &[u32] = &[2, 16, 840, 1, 101, 3, 4, 4, 3];
+    const ML_KEM_768: &[u32] = &[2, 16, 840, 1, 101, 3, 4, 4, 2];
+    const EC_PUBLIC_KEY: &[u32] = &[1, 2, 840, 10045, 2, 1];
+    const ECDSA_WITH_SHA384: &[u32] = &[1, 2, 840, 10045, 4, 3, 3];
+    const SECP384R1: &[u32] = &[1, 3, 132, 0, 34];
+    const COMMON_NAME: &[u32] = &[2, 5, 4, 3];
+
+    /// A CSR naming `key_alg` as its subject key algorithm and
+    /// `sig_alg` as the algorithm its signature was made with.
+    fn csr_with(key_alg: &[u32], sig_alg: &[u32]) -> Vec<u8> {
+        csr_with_params(key_alg, None, sig_alg)
+    }
+
+    /// As [`csr_with`], with an OID as the key algorithm's parameters.
+    ///
+    /// An EC key needs its named curve there or nothing can tell P-384
+    /// from P-256; the PQC algorithms take no parameters.
+    fn csr_with_params(key_alg: &[u32], key_params: Option<&[u32]>, sig_alg: &[u32]) -> Vec<u8> {
+        let rdn = tlv(
+            0x31,
+            &tlv(
+                0x30,
+                &[oid(COMMON_NAME), tlv(0x0c, b"cnsa2.example.test")].concat(),
+            ),
+        );
+        let subject = tlv(0x30, &rdn);
+
+        // The key bytes are opaque to a profile check; only the
+        // algorithm identifier is read.  A leading 0x00 is the BIT
+        // STRING's count of unused bits.
+        let mut key_bits = vec![0x00];
+        key_bits.extend(std::iter::repeat_n(0xab, 64));
+        let mut alg_id = oid(key_alg);
+        if let Some(params) = key_params {
+            alg_id.extend_from_slice(&oid(params));
+        }
+        let spki = tlv(0x30, &[tlv(0x30, &alg_id), tlv(0x03, &key_bits)].concat());
+
+        let info = tlv(
+            0x30,
+            &[
+                tlv(0x02, &[0x00]), // version 0
+                subject,
+                spki,
+                tlv(0xa0, &[]), // attributes: none
+            ]
+            .concat(),
+        );
+
+        let mut signature = vec![0x00];
+        signature.extend(std::iter::repeat_n(0xcd, 64));
+        tlv(
+            0x30,
+            &[info, tlv(0x30, &oid(sig_alg)), tlv(0x03, &signature)].concat(),
+        )
+    }
+
+    #[test]
+    fn an_ml_dsa_87_request_conforms() {
+        let violations = cnsa2_profile_violations(&csr_with(ML_DSA_87, ML_DSA_87), "sha384");
+        assert!(
+            violations.is_empty(),
+            "ML-DSA-87 signed by ML-DSA-87 is what CNSA 2.0 admits, got {violations:?}"
+        );
+    }
+
+    #[test]
+    fn an_ml_kem_1024_request_conforms() {
+        // A KEM key cannot sign, so the request is signed with ML-DSA-87;
+        // the profile admits that pairing.
+        let violations = cnsa2_profile_violations(&csr_with(ML_KEM_1024, ML_DSA_87), "sha384");
+        assert!(violations.is_empty(), "got {violations:?}");
+    }
+
+    #[test]
+    fn a_hash_of_none_conforms() {
+        // An ML-DSA CA key hashes internally and `main.rs` records its
+        // `hash_algorithm` as "none".  Refusing that would refuse every
+        // CA able to issue under this suite.
+        let violations = cnsa2_profile_violations(&csr_with(ML_DSA_87, ML_DSA_87), "none");
+        assert!(violations.is_empty(), "got {violations:?}");
+    }
+
+    #[test]
+    fn sha512_conforms() {
+        let violations = cnsa2_profile_violations(&csr_with(ML_DSA_87, ML_DSA_87), "sha512");
+        assert!(violations.is_empty(), "got {violations:?}");
+    }
+
+    #[test]
+    fn the_lower_ml_dsa_parameter_sets_are_outside_the_suite() {
+        // kipuka's own `allowed_ml_dsa_levels` accepts all three by
+        // default, so this is a real narrowing.
+        let violations = cnsa2_profile_violations(&csr_with(ML_DSA_65, ML_DSA_65), "sha384");
+        assert_eq!(
+            violations.len(),
+            2,
+            "key and signature both, got {violations:?}"
+        );
+        assert!(violations[0].contains("ML-DSA-65"));
+        assert!(violations[1].contains("ML-DSA-65"));
+    }
+
+    #[test]
+    fn the_lower_ml_kem_parameter_sets_are_outside_the_suite() {
+        let violations = cnsa2_profile_violations(&csr_with(ML_KEM_768, ML_DSA_87), "sha384");
+        assert_eq!(violations.len(), 1, "got {violations:?}");
+        assert!(violations[0].contains("ML-KEM-768"));
+    }
+
+    #[test]
+    fn a_classical_request_is_outside_the_suite() {
+        // Exactly what CNSA 1.0 admits, and nothing CNSA 2.0 does.
+        let violations = cnsa2_profile_violations(
+            &csr_with_params(EC_PUBLIC_KEY, Some(SECP384R1), ECDSA_WITH_SHA384),
+            "sha384",
+        );
+        assert_eq!(violations.len(), 2, "got {violations:?}");
+    }
+
+    #[test]
+    fn sha256_is_outside_the_suite() {
+        let violations = cnsa2_profile_violations(&csr_with(ML_DSA_87, ML_DSA_87), "sha256");
+        assert_eq!(violations.len(), 1, "got {violations:?}");
+        assert!(
+            violations[0].contains("server configuration fault"),
+            "the requester cannot fix the CA's hash: {}",
+            violations[0]
+        );
+    }
+
+    #[test]
+    fn the_two_suites_disagree_on_every_request() {
+        // The premise behind refusing to enforce both: a request
+        // conforming to one suite violates the other, in both
+        // directions.  This is what `Config::validate` prevents.
+        let classical = csr_with_params(EC_PUBLIC_KEY, Some(SECP384R1), ECDSA_WITH_SHA384);
+        let pqc = csr_with(ML_DSA_87, ML_DSA_87);
+
+        assert!(cnsa_profile_violations(&classical, "sha384").is_empty());
+        assert!(!cnsa2_profile_violations(&classical, "sha384").is_empty());
+
+        assert!(cnsa2_profile_violations(&pqc, "sha384").is_empty());
+        assert!(!cnsa_profile_violations(&pqc, "sha384").is_empty());
     }
 }

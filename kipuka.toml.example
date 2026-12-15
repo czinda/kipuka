@@ -27,22 +27,39 @@ ca_file = "/etc/kipuka/tls/client-ca-bundle.pem"
 # soft_fail = true
 
 [est]
-# Enforce the CNSA Suite certificate profile (RFC 8603) on every enrollment:
-# "off" (default), "audit" or "enforce".
+# CNSA Suite certificate profiles. Each suite has its own setting, taking
+# "off" (default), "audit" or "enforce", because the two admit disjoint
+# algorithms and a fleet migrates from one to the other.
 #
-# "enforce" admits only ECDSA on P-384 and RSA with a modulus of at least
-# 3072 bits, signed with SHA-384, and requires [[ca]].hash_algorithm to be
-# sha384 as well. Everything else -- P-256, RSA-2048, Ed25519, ML-DSA, the
-# composites -- is refused.
+# "audit" runs the same checks as "enforce", records what enforcement would
+# refuse, and issues anyway. Start there: turning enforcement on in one step
+# rejects every subscriber that does not already conform.
 #
-# "audit" runs the same checks, records what enforcement would refuse, and
-# issues anyway. Start there: turning enforcement on in one step rejects
-# every P-256 and RSA-2048 subscriber a fleet already has.
+# kipuka refuses to start with both set to "enforce" -- no key satisfies
+# both suites, so every enrollment would be rejected. Enforce one and audit
+# the other.
 #
 # Enforcement constrains what kipuka issues. It does not make a deployment
 # CNSA-approved: the CA key, the HSM and the operating procedures are
-# outside what this setting can speak for.
-# cnsa_mode = "audit"
+# outside what these settings can speak for.
+#
+# CNSA 1.0 (RFC 8603) admits ECDSA on P-384 and RSA with a modulus of at
+# least 3072 bits, signed with SHA-384, and requires [[ca]].hash_algorithm
+# to be sha384 as well. Everything else -- P-256, RSA-2048, Ed25519,
+# ML-DSA, the composites -- is refused.
+# cnsa_1_0 = "audit"
+
+# CNSA 2.0 is the post-quantum suite: ML-DSA-87 for signatures and
+# ML-KEM-1024 for key establishment, at FIPS Category 5 only. ML-DSA-44,
+# ML-DSA-65, ML-KEM-512 and ML-KEM-768 are outside it, which is narrower
+# than allowed_ml_dsa_levels. [[ca]].hash_algorithm must be sha384, sha512
+# or none ("none" is what an ML-DSA CA key uses, hashing internally).
+#
+# "enforce" is unlikely to be usable yet: kipuka cannot sign with ML-DSA in
+# software on this build, so only a CA whose key lives in a token offering
+# ML-DSA can issue what this suite requires. Composite ML-DSA is refused by
+# this profile. Start at "audit".
+# cnsa_2_0 = "audit"
 
 [database]
 # Create /var/lib/kipuka with ownership allowing the server to write.

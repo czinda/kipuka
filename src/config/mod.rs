@@ -263,6 +263,23 @@ impl Config {
             }
         }
 
+        // ── CNSA suites ──────────────────────────────────────────────────────
+        //
+        // The two suites admit disjoint algorithms — CNSA 1.0 wants
+        // P-384 or RSA-3072, CNSA 2.0 wants ML-DSA-87 or ML-KEM-1024 —
+        // so enforcing both refuses every enrollment that could ever
+        // arrive.  That is a configuration mistake with no useful
+        // reading, and it fails silently at runtime (every request
+        // rejected for "algorithm not allowed"), so refuse it at
+        // startup.  Enforcing one while auditing the other is the
+        // migration path and stays allowed.
+        if self.est.cnsa_1_0.enforces() && self.est.cnsa_2_0.enforces() {
+            return Err(
+                "est.cnsa_1_0 and est.cnsa_2_0 cannot both be \"enforce\": the two                  suites admit disjoint algorithms, so every enrollment would be                  rejected. Enforce one and set the other to \"audit\" or \"off\"."
+                    .into(),
+            );
+        }
+
         // ── OTP ──────────────────────────────────────────────────────────────
         self.otp.validate()?;
 

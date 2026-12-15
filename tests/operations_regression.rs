@@ -373,7 +373,7 @@ fn unwritten_tests_are_declared() {
 ///
 /// Each of these sites used to build one from `Default::default()` and
 /// override `max_validity_days` alone, so a field added to the struct
-/// reached no request. `[est].cnsa_mode` would have been dead on arrival
+/// reached no request. `[est].cnsa_1_0` would have been dead on arrival
 /// (#20), and the next policy field would be too.
 #[test]
 fn every_enrollment_route_builds_its_profile_from_config() {

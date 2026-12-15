@@ -104,14 +104,19 @@ pub enum EstAuthMethod {
     Certificate,
 }
 
-/// How strictly the CNSA Suite certificate profile (RFC 8603) applies.
+/// How strictly a CNSA Suite profile applies.
 ///
-/// CNSA 1.0 admits only ECDSA on P-384 and RSA with a modulus of at least
-/// 3072 bits, signed with SHA-384.  Turning that on in one step rejects
-/// every P-256 and RSA-2048 subscriber a fleet already has, which is why
-/// `audit` exists: it reports what would be rejected without rejecting
-/// it, so an operator can see what their fleet actually sends before
-/// enforcing.
+/// Each suite has its own setting, because they are separate policies on
+/// separate timelines: CNSA 1.0 is what NSA requires of classical
+/// algorithms today, CNSA 2.0 is the post-quantum suite that replaces it.
+/// A fleet migrates from one to the other, so a deployment may well
+/// enforce 1.0 while auditing 2.0 to see how far along its subscribers
+/// are.
+///
+/// `audit` exists because turning a suite on in one step rejects every
+/// subscriber that does not already conform — every P-256 and RSA-2048
+/// key for 1.0, and essentially everything for 2.0.  Audit runs the same
+/// checks, reports what enforcement would refuse, and issues anyway.
 ///
 /// Enforcement does not make a deployment CNSA-approved.  It constrains
 /// what kipuka will issue; the CA key, the HSM and the operating
@@ -119,7 +124,8 @@ pub enum EstAuthMethod {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum CnsaMode {
-    /// No CNSA checks.  The profile's own key-size minimums still apply.
+    /// No checks for this suite.  The profile's own key-size minimums
+    /// still apply.
     #[default]
     Off,
     /// Check every enrollment and reject what does not conform.
@@ -149,13 +155,29 @@ pub struct EstConfig {
     #[serde(default = "bool_true")]
     pub simpleenroll: bool,
 
-    /// Enforce the CNSA Suite certificate profile (RFC 8603) on every
-    /// enrollment.
+    /// Apply the CNSA 1.0 certificate profile (RFC 8603) to every
+    /// enrollment: ECDSA on P-384 or RSA of at least 3072 bits, signed
+    /// with SHA-384.
     ///
     /// Default: `off`.  See [`CnsaMode`] for what each setting does and
     /// why `audit` exists.
     #[serde(default)]
-    pub cnsa_mode: CnsaMode,
+    pub cnsa_1_0: CnsaMode,
+
+    /// Apply the CNSA 2.0 certificate profile to every enrollment:
+    /// ML-DSA-87 or ML-KEM-1024, signed with ML-DSA-87.
+    ///
+    /// CNSA 2.0 is the post-quantum suite, and it admits only the
+    /// highest parameter set of each algorithm — ML-DSA-44, ML-DSA-65,
+    /// ML-KEM-512 and ML-KEM-768 are all outside it, which is a narrower
+    /// rule than kipuka's own `allowed_ml_dsa_levels`.
+    ///
+    /// Default: `off`.  `enforce` is unlikely to be usable yet: kipuka
+    /// cannot sign with ML-DSA in software on this build (#13), so only
+    /// a CA whose key lives in a token that offers ML-DSA can issue what
+    /// this suite requires.  Start at `audit`.
+    #[serde(default)]
+    pub cnsa_2_0: CnsaMode,
 
     /// Enable the `/simplereenroll` endpoint (RFC 7030 §4.2.2).
     #[serde(default = "bool_true")]
@@ -384,7 +406,8 @@ fn default_renewal_retry_after() -> u64 {
 impl Default for EstConfig {
     fn default() -> Self {
         Self {
-            cnsa_mode: CnsaMode::default(),
+            cnsa_1_0: CnsaMode::default(),
+            cnsa_2_0: CnsaMode::default(),
             simpleenroll: true,
             simplereenroll: true,
             fullcmc: false,

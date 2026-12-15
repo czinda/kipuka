@@ -3,13 +3,21 @@
 //! CNSA 1.0 admits ECDSA on P-384 and RSA with a modulus of at least 3072
 //! bits, signed with SHA-384.  Nothing checked any of that before: the
 //! profile OID was defined in `synta-cmc` and never consulted, and
-//! `[est].cnsa_mode` had nowhere to reach — every enrollment route built
+//! `[est].cnsa_1_0` had nowhere to reach — every enrollment route built
 //! its `EnrollmentProfile` from `Default::default()`, so a field added to
 //! the struct would not have arrived.
 //!
 //! `audit` mode matters as much as `enforce`: switching a fleet of
 //! P-256 and RSA-2048 subscribers to CNSA in one step rejects all of
 //! them, so an operator needs to see what their fleet sends first.
+//!
+//! CNSA 2.0 — the post-quantum suite, ML-DSA-87 and ML-KEM-1024 — has
+//! its own setting, because the two suites admit disjoint algorithms and
+//! a fleet migrates from one to the other.  Its *acceptance* path cannot
+//! be exercised end to end from here: this build cannot sign with
+//! ML-DSA at all (#13), so there is no conforming request to enroll.
+//! What the suite admits is covered by the unit tests in
+//! `src/ca/issue.rs`; what it refuses is covered below, end to end.
 
 #[allow(dead_code)]
 mod common;
@@ -87,13 +95,27 @@ fn run(program: &str, args: &[&str]) {
     );
 }
 
-/// A test config whose CA signs with SHA-384 and whose CNSA mode is `mode`.
+/// A test config whose CA signs with SHA-384 and whose CNSA 1.0 mode is
+/// `mode`.
 ///
 /// The CA's own hash matters: a CNSA subscriber key signed with SHA-256
 /// does not yield a CNSA certificate, so the check covers it too.
 fn config_with(mode: CnsaMode) -> Config {
     let mut config = common::test_config();
-    config.est.cnsa_mode = mode;
+    config.est.cnsa_1_0 = mode;
+    for ca in &mut config.cas {
+        ca.hash_algorithm = "sha384".into();
+    }
+    config
+}
+
+/// A test config whose CNSA 2.0 mode is `mode`.
+///
+/// The CA still signs with SHA-384, which CNSA 2.0 admits, so the only
+/// thing left for these requests to fail on is their algorithms.
+fn config_with_cnsa2(mode: CnsaMode) -> Config {
+    let mut config = common::test_config();
+    config.est.cnsa_2_0 = mode;
     for ca in &mut config.cas {
         ca.hash_algorithm = "sha384".into();
     }
@@ -211,5 +233,89 @@ async fn off_does_not_check_at_all() {
 async fn off_is_the_default() {
     // A deployment that says nothing about CNSA must keep issuing what it
     // issued before.
-    assert_eq!(common::test_config().est.cnsa_mode, CnsaMode::Off);
+    let config = common::test_config();
+    assert_eq!(config.est.cnsa_1_0, CnsaMode::Off);
+    assert_eq!(config.est.cnsa_2_0, CnsaMode::Off);
+}
+
+// ── CNSA 2.0 ────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn cnsa2_enforce_rejects_a_cnsa_1_0_conforming_request() {
+    const ENTITY: &str = "cnsa2-p384.example.test";
+    let server = common::TestServer::start_with_config(config_with_cnsa2(CnsaMode::Enforce)).await;
+    // P-384 with SHA-384: exactly what CNSA 1.0 admits, and nothing
+    // CNSA 2.0 does.
+    let csr_der = csr(ENTITY, &as_args(&ec("P-384")), "-sha384");
+
+    assert_eq!(
+        enroll(&server, ENTITY, &csr_der).await,
+        400,
+        "CNSA 2.0 admits only ML-DSA-87 and ML-KEM-1024"
+    );
+}
+
+#[tokio::test]
+async fn cnsa2_enforce_rejects_rsa() {
+    const ENTITY: &str = "cnsa2-rsa.example.test";
+    let server = common::TestServer::start_with_config(config_with_cnsa2(CnsaMode::Enforce)).await;
+    let csr_der = csr(ENTITY, &as_args(&rsa(3072)), "-sha384");
+
+    assert_eq!(enroll(&server, ENTITY, &csr_der).await, 400);
+}
+
+#[tokio::test]
+async fn cnsa2_audit_issues_a_classical_request() {
+    const ENTITY: &str = "cnsa2-audit.example.test";
+    let server = common::TestServer::start_with_config(config_with_cnsa2(CnsaMode::Audit)).await;
+    let csr_der = csr(ENTITY, &as_args(&ec("P-384")), "-sha384");
+
+    assert_eq!(
+        enroll(&server, ENTITY, &csr_der).await,
+        200,
+        "audit is how an operator measures a fleet's distance from CNSA 2.0 \
+         without refusing it"
+    );
+}
+
+#[tokio::test]
+async fn cnsa2_off_does_not_check_at_all() {
+    const ENTITY: &str = "cnsa2-off.example.test";
+    let server = common::TestServer::start_with_config(config_with_cnsa2(CnsaMode::Off)).await;
+    let csr_der = csr(ENTITY, &as_args(&ec("P-256")), "-sha256");
+
+    assert_eq!(enroll(&server, ENTITY, &csr_der).await, 200);
+}
+
+#[test]
+fn enforcing_both_suites_is_refused_at_startup() {
+    // No key satisfies both suites, so this config rejects every
+    // enrollment it will ever see.  Caught at startup rather than
+    // discovered one 400 at a time.
+    let mut config = common::test_config();
+    config.est.cnsa_1_0 = CnsaMode::Enforce;
+    config.est.cnsa_2_0 = CnsaMode::Enforce;
+
+    let error = config
+        .validate()
+        .expect_err("both enforced must be refused");
+    assert!(
+        error.contains("cnsa_1_0") && error.contains("cnsa_2_0"),
+        "the message must name both settings: {error}"
+    );
+}
+
+#[test]
+fn enforcing_one_suite_while_auditing_the_other_is_allowed() {
+    // The migration path: hold the fleet to CNSA 1.0 today, measure how
+    // much of it could already satisfy CNSA 2.0.
+    let mut config = common::test_config();
+    config.est.cnsa_1_0 = CnsaMode::Enforce;
+    config.est.cnsa_2_0 = CnsaMode::Audit;
+    config.validate().expect("enforce 1.0 while auditing 2.0");
+
+    let mut config = common::test_config();
+    config.est.cnsa_1_0 = CnsaMode::Audit;
+    config.est.cnsa_2_0 = CnsaMode::Enforce;
+    config.validate().expect("enforce 2.0 while auditing 1.0");
 }

@@ -87,12 +87,13 @@ described working code as absent.
 
 ### Not wired / partial today (see tracking issues #9–#26)
 These are advertised elsewhere but do **not** serve traffic in the current build:
-STAR runtime (#7), EST-coaps DTLS (#9), OCSP stapling (#12), PQC issuance (#13), CNSA
-validation (#20), RFC 9688 CMC validation (#21), CRMF in CMC (#16).
+STAR runtime (#7), EST-coaps DTLS (#9), PQC issuance (#13), RFC 9688 CMC validation (#21).
 
 Resolved since that audit, verified against this tree: server-side key generation (#17),
 CMS-EST routes (#10), OTP authentication (#6), serverkeygen over CoAP (#18), HSM-backed
-subscriber key generation (#14 in part — implemented, PKCS#11 calls unverified by CI).
+subscriber key generation (#14 in part — implemented, PKCS#11 calls unverified by CI),
+OCSP stapling (#12), CMP genm info types (#15 in part), CRMF on `/fullcmc` (#16),
+CNSA 1.0 profile validation (#20).
 
 ## Compliance
 
@@ -127,7 +128,18 @@ Legend: ✅ working · 🟡 partial · ⛔ not wired at runtime (see #9–#26).
 - RFC 5753 (ECC Algorithms in CMS)
 - RFC 5754 (SHA-2 Algorithms with CMS)
 - RFC 5816 (ESSCertIDv2 for CMS)
-- ⛔ RFC 8603 (CNSA Suite Profile) — OIDs defined; profile validation not implemented (#20)
+- ✅ RFC 8603 (CNSA 1.0 Suite Profile) — enforced at the `issue_verified_request` chokepoint
+  via `[est].cnsa_1_0` (`off` default / `audit` / `enforce`): ECDSA P-384 or RSA ≥3072 with
+  exponent 65537, request signed with SHA-384, CA `hash_algorithm` sha384. RSASSA-PSS passes
+  on its OID alone — parameters unchecked, marked `[CHECK]` in `src/ca/issue.rs`. Covered by
+  `tests/cnsa_profile.rs` (#20)
+- 🟡 CNSA 2.0 (post-quantum suite) — `[est].cnsa_2_0` checks the same chokepoint for
+  ML-DSA-87 / ML-KEM-1024 (Category 5 only; ML-DSA-44/65 and ML-KEM-512/768 refused) with a
+  sha384/sha512/none CA hash. Rejection is exercised end to end; **acceptance is not**, because
+  kipuka cannot sign with ML-DSA in software on this build (#13) — `enforce` needs an
+  ML-DSA-capable token. Composite ML-DSA is refused, marked `[CHECK]`. Enforcing both suites
+  at once is refused at startup: their algorithm sets are disjoint. Unit-covered by
+  `src/ca/issue.rs::cnsa2_tests`
 - ⛔ RFC 9688/9882/9936 (Post-Quantum ML-DSA/ML-KEM in CMS) — signing unreachable (no provider advertises the mechanisms) and CMC pairing validation absent (#13, #21)
 - 🟡 RFC 7906 (NSA CMS Key Management Attributes)
 
@@ -140,7 +152,9 @@ Legend: ✅ working · 🟡 partial · ⛔ not wired at runtime (see #9–#26).
 - ✅ PKIData/PKIResponse builders and parsers
 - ✅ CMCStatus/CMCFailInfo with HTTP status mapping
 - 🟡 CMC control OIDs — the id-cmc arc is defined, but only a small subset (~5) is exercised in enrollment paths; the "35+" figure describes defined constants, not enforced controls
-- ⛔ CNSA Suite profile validation (RFC 8603) — delegated to synta-x509-verification, not implemented (#20)
+- ✅ CNSA Suite profile validation (RFC 8603) — implemented in kipuka at the issuance
+  chokepoint, not in synta-x509-verification; `synta-cmc`'s `PolicyDefinition::new_server_cnsa()`
+  referenced by `compliance.rs:5` does not exist in the pinned synta (#20)
 - ⛔ ML-DSA digest pairing and ML-KEM wrap validation (RFC 9688) — not implemented in the CMC module (#21)
 - 🟡 RFC 5274 compliance checks per agent type (EE/RA/CA)
 
