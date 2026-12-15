@@ -92,6 +92,15 @@ pub struct TestServer {
     pub ca: TestCa,
     /// Application state (for direct OTP provisioning, etc.).
     pub state: Arc<AppState>,
+    /// Holds the on-disk CA certificate and key for the server's lifetime.
+    ///
+    /// Every signing path resolves the CA key from `[[ca]].key_file` on disk
+    /// (`ca::issue::resolve_signing_key_sync`), not from the in-memory
+    /// [`CaState`]. While this harness pointed `key_file` at `/dev/null` the
+    /// server could not sign anything, so no test ever issued a certificate
+    /// over HTTP and `GET /admin/health` reported 503. Dropping the directory
+    /// removes the files, so it must outlive the server task.
+    _ca_dir: tempfile::TempDir,
     /// Handle to the background server task (cancelled on drop).
     _shutdown_tx: tokio::sync::oneshot::Sender<()>,
 }
@@ -111,6 +120,7 @@ impl TestServer {
     /// Start a test server with custom TOML configuration string.
     pub async fn start_with_config(config: Config) -> Self {
         let ca = TestCa::new();
+        let (config, ca_dir) = write_ca_material(config, &ca);
 
         // Initialize in-memory database
         let resolver = kipuka::config::SecretResolver::new();
@@ -179,6 +189,7 @@ impl TestServer {
             addr,
             ca,
             state,
+            _ca_dir: ca_dir,
             _shutdown_tx: shutdown_tx,
         }
     }
@@ -362,6 +373,64 @@ pub async fn wait_for_server(url: &str, timeout: Duration) {
     }
 }
 
+/// Write the test CA's certificate and key to a temporary directory and point
+/// every `[[ca]]` entry in `config` at them.
+///
+/// Returns the rewritten config and the directory, which the caller must keep
+/// alive: dropping it deletes the files out from under the running server.
+///
+/// This exists because the in-memory [`CaState`] is not the whole story. A
+/// `CaState` carries the CA *certificate*, but signing resolves the private key
+/// from `[[ca]].key_file` on disk every time
+/// (`ca::issue::resolve_signing_key_sync`). With `key_file = "/dev/null"` the
+/// read succeeded and returned zero bytes, so every issuance failed at key
+/// parsing and `GET /admin/health` reported 503 — while the tests that would
+/// have caught it were themselves marked `#[ignore]`.
+fn write_ca_material(mut config: Config, ca: &TestCa) -> (Config, tempfile::TempDir) {
+    /// Sentinel for a `[[ca]]` path the harness should fill in.
+    ///
+    /// A test that sets its own path keeps it, so the two mechanisms coexist.
+    const CA_FILE_PLACEHOLDER: &str = "placeholder-overwritten-by-write_ca_material";
+
+    let dir = tempfile::tempdir().expect("failed to create temp dir for test CA material");
+    let cert_path = dir.path().join("ca-cert.pem");
+    let key_path = dir.path().join("ca-key.pem");
+
+    std::fs::write(&cert_path, &ca.cert_pem).expect("failed to write test CA certificate");
+    std::fs::write(&key_path, &ca.key_pem).expect("failed to write test CA key");
+
+    assert!(
+        !ca.key_pem.is_empty() && !ca.cert_pem.is_empty(),
+        "TestCa produced empty PEM material; the harness would silently fail to sign"
+    );
+
+    let cert_file = cert_path
+        .to_str()
+        .expect("temp path is not UTF-8")
+        .to_string();
+    let key_file = key_path
+        .to_str()
+        .expect("temp path is not UTF-8")
+        .to_string();
+
+    // Only replace paths still holding the placeholder. Several tests
+    // (`coap_serverkeygen`, `est_coap_authz`, `serverkeygen_protocol_response`,
+    // `serverkeygen_encrypted_key`, `star_flow`, `multi_ca_ha`) worked around
+    // the broken default by pointing `key_file` at their own temp directory and
+    // writing `server.ca.key_pem` there after startup. Clobbering those would
+    // break tests that already pass, so an explicit path wins.
+    for ca_cfg in &mut config.cas {
+        if ca_cfg.cert_file == CA_FILE_PLACEHOLDER {
+            ca_cfg.cert_file = cert_file.clone();
+        }
+        if ca_cfg.key_file == CA_FILE_PLACEHOLDER {
+            ca_cfg.key_file = key_file.clone();
+        }
+    }
+
+    (config, dir)
+}
+
 /// Build a minimal test configuration for kipuka.
 ///
 /// Uses in-memory SQLite, TLS disabled, OTP enabled, all EST endpoints on.
@@ -374,9 +443,11 @@ listen_addr = "127.0.0.1:0"
 url = "sqlite::memory:"
 run_migrations = true
 
+# key_file/cert_file are rewritten by `write_ca_material` to point at the
+# generated TestCa on disk; these placeholders are never read.
 [ca]
-key_file = "/dev/null"
-cert_file = "/dev/null"
+key_file = "placeholder-overwritten-by-write_ca_material"
+cert_file = "placeholder-overwritten-by-write_ca_material"
 validity_days = 90
 
 [est]
