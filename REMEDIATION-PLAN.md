@@ -31,6 +31,7 @@ These are not feature gaps. They lead the plan and should be fixed independently
 ### 1.1 — Audit log rotation deletes files kipuka does not own, and cannot be disabled
 
 **Severity: high (data destruction). Affects default, packaged deployments.**
+**Filed as [#49](https://github.com/czinda/kipuka/issues/49).**
 
 `src/main.rs:673-770` spawns a rotation task that, every 86 400 s, renames
 `[audit].log_path` and then deletes files in its parent directory:
@@ -65,6 +66,7 @@ implemented and external logging should be used. The code should match the doc.
 ### 1.2 — CMP enrollment performs no authorization
 
 **Severity: high. Ships disabled (`[cmp].enabled` defaults false, `src/config/cmp.rs:90`).**
+**Filed as [#50](https://github.com/czinda/kipuka/issues/50).**
 
 Every EST enrollment route calls `enroll_authz`:
 
@@ -225,9 +227,27 @@ larger gap is now visible behind it:
 - **#13** blames token advertisement for PQC being unreachable. The cause is that kipuka never asks (`C_GetMechanismList` appears nowhere), and the server-side blocker is §1.3 regardless.
 - **#14** says to probe `C_GetTokenInfo CKF_*` flags for FIPS. **PKCS#11 defines no FIPS flag**; `cryptoki-0.12.1`'s `TokenInfoFlags` (`slot/token_info.rs:17-36`) has none. The workable route is PKCS#11 3.2 `CKO_VALIDATION` objects — a weaker, self-reported claim.
 
-**Also:** `CLAUDE.md` cites issues #3, #4, #25, #26, which do not exist (the repo has #5–#24),
-and misattributes HA to #12 (it is #8) and CSR PoP to #9 (it was #5, closed).
-`src/ca/issue.rs:1379` cites "#9/#17/#25" the same way.
+**Also — citation hygiene.** The repository's issues are **#5–#24** (#5 closed), plus #49 and
+#50 filed from this audit. The numbers `CLAUDE.md` cites outside that range are **not
+phantoms** — they are pull requests, which share GitHub's numbering with issues:
+
+| Cited as | Actually |
+|---|---|
+| #3 | PR "Fix enrollment security, protocol behavior and CI validation" (closed) |
+| #4 | PR "chore(deps): bump the rust-dependencies group" (closed) |
+| #25 | PR "docs(compliance): add OE security assessment and AGENTS.md" (closed) |
+| #26 | PR "NIAP CA PP v2.0 Tier 1: enrollment authz, auditor role, and auth lockout" (closed) |
+
+So `CLAUDE.md:130`'s *"Tier 1 authz/RBAC/lockout landed (issues #3–#7, MR !1)"* is wrong in a
+more specific way than "those issues don't exist": the work it describes is **PR #26**, while
+#5, #6 and #7 are unrelated issues (CSR PoP, OTP, STAR). A reader following the citation
+lands on a dependency bump.
+
+Remaining mis-citations: HA attributed to #12 (it is **#8**; same error at
+`src/config/mod.rs:547`), CSR PoP to #9 (it was **#5**, closed), and
+`src/ca/issue.rs:1379` citing "#9/#17/#25" where it means **#21**. `src/main.rs:50` and
+`crates/kipuka-util/src/tls.rs:209` cite #17 for the rustls provider migration, which belongs
+to #13.
 
 ---
 
