@@ -24,10 +24,11 @@ mocked or faked.
 | 7 | STAR order lifecycle: create (201 + first cert), fetch current cert (plain GET), renewal history, cancel (204), fetch refused (410 — implicit revocation) | RFC 8739 model over EST |
 
 The **roadmap** act (8) names capabilities that exist in the tree but are **not
-wired at runtime today** (Multi-CA HA, EST-coaps DTLS, server-side keygen,
-`/fullcmc`, CMS-EST, PQC issuance, OTP auth). These are presented only as
-roadmap, never demonstrated — see the repo's `CLAUDE.md`
-status legend and tracking issues #9–#26.
+wired at runtime today** (EST-coaps DTLS, server-side keygen, `/fullcmc`,
+CMS-EST, PQC issuance, OTP auth). These are presented only as roadmap, never
+demonstrated — see the repo's `CLAUDE.md` status legend and tracking issues
+#5–#22. (Multi-CA HA is wired behind `[ha].enabled`; only the residual gaps in
+#8 remain.)
 
 ## Prerequisites
 
