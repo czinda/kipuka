@@ -1,6 +1,6 @@
 //! HA pool behavior; this is not a live remote-backend interoperability test.
 use kipuka::ha::pool::{CircuitBreakerConfig, PoolConfig};
-use kipuka::ha::{CaConnection, CaId, CaPool, FailoverStrategy, FallbackBehavior};
+use kipuka::ha::{CaConnection, CaId, CaPool, FailoverStrategy};
 use std::time::Duration;
 
 fn pool(strategy: FailoverStrategy) -> CaPool {
@@ -15,7 +15,6 @@ fn pool(strategy: FailoverStrategy) -> CaPool {
             .collect(),
         PoolConfig {
             strategy,
-            fallback: FallbackBehavior::Reject,
             circuit_breaker: CircuitBreakerConfig {
                 failure_threshold: 2,
                 cooldown: Duration::from_secs(1),

@@ -30,17 +30,6 @@ pub enum FailoverStrategy {
     LatencyBased,
 }
 
-/// Behavior when no CA is available (RHELBU-3536 R6).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FallbackBehavior {
-    /// Reject the request immediately with HTTP 503.
-    Reject,
-    /// Queue the request and retry when a CA recovers.
-    /// Not yet implemented; falls back to rejection.
-    QueueAndRetry,
-}
-
 /// Selects a CA backend according to the configured strategy.
 pub struct StrategySelector {
     strategy: FailoverStrategy,

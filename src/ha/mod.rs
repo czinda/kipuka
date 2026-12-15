@@ -14,7 +14,7 @@ pub mod strategy;
 
 pub use health::{HealthChecker, HealthConfig, HealthState};
 pub use pool::{CaConnection, CaId, CaPool, CaStatus};
-pub use strategy::{FailoverStrategy, FallbackBehavior, StrategySelector};
+pub use strategy::{FailoverStrategy, StrategySelector};
 
 use std::sync::Arc;
 use tokio::sync::watch;
@@ -112,7 +112,6 @@ pub fn build_manager(
         connections,
         pool::PoolConfig {
             strategy: ha.strategy.clone(),
-            fallback: FallbackBehavior::Reject,
             circuit_breaker: pool::CircuitBreakerConfig {
                 failure_threshold: ha.failure_threshold,
                 cooldown: std::time::Duration::from_secs(ha.cooldown_secs),

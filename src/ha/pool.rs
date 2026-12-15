@@ -3,15 +3,14 @@
 //! Manages connections to multiple CA backends with per-CA health tracking.
 //! Implements RHELBU-3536 R1 (multi-CA) and R2 (circuit breaker).
 
-use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use parking_lot::{Mutex, RwLock};
+use parking_lot::RwLock;
 use tracing::{debug, info, warn};
 
 use super::health::HealthState;
-use super::strategy::{FailoverStrategy, FallbackBehavior, StrategySelector};
+use super::strategy::{FailoverStrategy, StrategySelector};
 
 /// Opaque identifier for a CA backend.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -113,64 +112,8 @@ impl Default for CircuitBreakerConfig {
 pub struct PoolConfig {
     /// Failover strategy for CA selection.
     pub strategy: FailoverStrategy,
-    /// Behavior when all CAs are unavailable.
-    pub fallback: FallbackBehavior,
     /// Circuit-breaker settings.
     pub circuit_breaker: CircuitBreakerConfig,
-}
-
-/// Configuration for the queue-and-retry fallback (RHELBU-3536 R6).
-#[derive(Debug, Clone)]
-pub struct QueueConfig {
-    /// Maximum number of requests that can be queued.
-    /// Requests beyond this limit are rejected with HTTP 503.
-    /// Default: 100.
-    pub max_queue_size: usize,
-    /// Time-to-live for queued requests in seconds.
-    /// Requests older than this are drained and discarded.
-    /// Default: 300 (5 minutes).
-    pub queue_ttl_secs: u64,
-    /// Maximum size in bytes for a single CSR to be enqueued.
-    /// Requests exceeding this limit are rejected to prevent memory exhaustion.
-    /// Default: 65536 (64 KiB).
-    pub max_csr_size: usize,
-}
-
-impl Default for QueueConfig {
-    fn default() -> Self {
-        Self {
-            max_queue_size: 100,
-            queue_ttl_secs: 300,
-            max_csr_size: 65_536,
-        }
-    }
-}
-
-/// A CSR enrollment request queued for retry when all CAs are down.
-#[derive(Debug, Clone)]
-pub struct QueuedRequest {
-    /// DER-encoded CSR to submit when a CA becomes available.
-    pub csr_der: Vec<u8>,
-    /// Timestamp when the request was enqueued.
-    pub queued_at: Instant,
-}
-
-/// Result of attempting to enqueue a request when all CAs are down.
-#[derive(Debug)]
-pub enum EnqueueResult {
-    /// The request was successfully queued; the caller should return
-    /// HTTP 503 with a `Retry-After` header.
-    Queued {
-        /// Suggested retry delay in seconds.
-        retry_after_secs: u32,
-        /// Current queue depth after insertion.
-        queue_depth: usize,
-    },
-    /// The queue is full; the request was rejected.
-    QueueFull {
-        /// Current queue capacity.
-        max_size: usize,
-    },
 }
 
 /// Thread-safe pool of CA backend connections.
@@ -187,25 +130,11 @@ pub struct CaPool {
     config: PoolConfig,
     /// Strategy selector for CA routing.
     selector: StrategySelector,
-    /// Queue for requests waiting to be retried when all CAs are down.
-    /// Only used when `config.fallback` is `QueueAndRetry`.
-    retry_queue: Arc<Mutex<VecDeque<QueuedRequest>>>,
-    /// Queue-and-retry configuration.
-    queue_config: QueueConfig,
 }
 
 impl CaPool {
     /// Create a new pool with the given backends and configuration.
     pub fn new(connections: Vec<CaConnection>, config: PoolConfig) -> Self {
-        Self::with_queue_config(connections, config, QueueConfig::default())
-    }
-
-    /// Create a new pool with explicit queue-and-retry configuration.
-    pub fn with_queue_config(
-        connections: Vec<CaConnection>,
-        config: PoolConfig,
-        queue_config: QueueConfig,
-    ) -> Self {
         let mut statuses = HashMap::new();
         for conn in &connections {
             statuses.insert(conn.id.clone(), CaStatus::new());
@@ -217,15 +146,15 @@ impl CaPool {
             statuses: RwLock::new(statuses),
             config,
             selector,
-            retry_queue: Arc::new(Mutex::new(VecDeque::new())),
-            queue_config,
         }
     }
 
     /// Select the best available CA for an enrollment request.
     ///
-    /// Returns `None` when no healthy CA is available and the fallback
-    /// behavior is [`FallbackBehavior::Reject`].
+    /// Returns `None` when no healthy CA is available. The caller rejects the
+    /// request; kipuka does not queue an enrollment for a different issuer,
+    /// because selecting one is an authorization decision
+    /// (`docs/support-boundaries.md`).
     pub fn select(&self) -> Option<CaConnection> {
         self.select_allowed(
             &self
@@ -253,15 +182,7 @@ impl CaPool {
 
         if healthy.is_empty() {
             warn!("no healthy CA backends available");
-            return match self.config.fallback {
-                FallbackBehavior::Reject => None,
-                FallbackBehavior::QueueAndRetry => {
-                    // The caller should use `enqueue_request()` to queue the CSR
-                    // and return HTTP 503 with Retry-After to the client.
-                    debug!("queue-and-retry fallback active; caller should enqueue");
-                    None
-                }
-            };
+            return None;
         }
 
         let snapshot: Vec<(&CaConnection, &CaStatus)> = healthy
@@ -353,102 +274,5 @@ impl CaPool {
     /// Pool configuration.
     pub fn config(&self) -> &PoolConfig {
         &self.config
-    }
-
-    /// Whether the fallback behavior is queue-and-retry.
-    pub fn is_queue_and_retry(&self) -> bool {
-        matches!(self.config.fallback, FallbackBehavior::QueueAndRetry)
-    }
-
-    /// Enqueue a CSR for later retry when all CAs are down.
-    ///
-    /// Drains expired entries before inserting. Returns `EnqueueResult::Queued`
-    /// with a suggested `Retry-After` value on success, or
-    /// `EnqueueResult::QueueFull` if the queue is at capacity.
-    pub fn enqueue_request(&self, csr_der: Vec<u8>) -> EnqueueResult {
-        // Reject oversized CSRs before acquiring the lock.
-        if csr_der.len() > self.queue_config.max_csr_size {
-            warn!(
-                csr_size = csr_der.len(),
-                max_size = self.queue_config.max_csr_size,
-                "rejecting oversized CSR for queue"
-            );
-            return EnqueueResult::QueueFull {
-                max_size: self.queue_config.max_queue_size,
-            };
-        }
-
-        let mut queue = self.retry_queue.lock();
-
-        // Drain expired entries first.
-        let ttl = Duration::from_secs(self.queue_config.queue_ttl_secs);
-        let before = queue.len();
-        queue.retain(|req| req.queued_at.elapsed() < ttl);
-        let expired = before - queue.len();
-        if expired > 0 {
-            debug!(
-                expired,
-                remaining = queue.len(),
-                "drained expired queued requests"
-            );
-        }
-
-        // Check capacity.
-        if queue.len() >= self.queue_config.max_queue_size {
-            warn!(
-                max_size = self.queue_config.max_queue_size,
-                "retry queue full, rejecting request"
-            );
-            return EnqueueResult::QueueFull {
-                max_size: self.queue_config.max_queue_size,
-            };
-        }
-
-        queue.push_back(QueuedRequest {
-            csr_der,
-            queued_at: Instant::now(),
-        });
-
-        let depth = queue.len();
-        info!(queue_depth = depth, "request enqueued for retry");
-
-        EnqueueResult::Queued {
-            retry_after_secs: 30,
-            queue_depth: depth,
-        }
-    }
-
-    /// Drain all non-expired queued requests for processing.
-    ///
-    /// Called when a CA becomes available to process the backlog.
-    /// Returns queued requests that have not exceeded the TTL.
-    pub fn drain_queue(&self) -> Vec<QueuedRequest> {
-        let mut queue = self.retry_queue.lock();
-        let ttl = Duration::from_secs(self.queue_config.queue_ttl_secs);
-
-        let mut live = Vec::new();
-        while let Some(req) = queue.pop_front() {
-            if req.queued_at.elapsed() < ttl {
-                live.push(req);
-            } else {
-                debug!("discarding expired queued request");
-            }
-        }
-
-        if !live.is_empty() {
-            info!(count = live.len(), "drained queued requests for retry");
-        }
-
-        live
-    }
-
-    /// Current number of queued requests (for monitoring).
-    pub fn queue_depth(&self) -> usize {
-        self.retry_queue.lock().len()
-    }
-
-    /// Queue configuration.
-    pub fn queue_config(&self) -> &QueueConfig {
-        &self.queue_config
     }
 }

@@ -57,7 +57,7 @@ described working code as absent.
 - ⛔ STAR certificates (RFC 8739) — fully implemented but StarManager/renewal task never started; routes return 503 (#7)
 - 🟡 synta-cmc: RFC 5272 CMC (PKIData/PKIResponse builders/parsers) — PKCS#10 only; see #16/#20/#21
 - ✅ CMS SignedData verification and EnvelopedData construction (RFC 5652)
-- 🟡 Multi-CA HA failover — HaManager **is** wired (main.rs:328-331) and runs when `[ha].enabled`; failover strategies, circuit breaker, and the health loop are exercised by `tests/ha_failover.rs`/`tests/multi_ca_ha.rs`. Residual gaps (#12): `QueueAndRetry` unreachable (`Reject` hardcoded), no shipped `[ha]` example config; the HA-*disabled* `/admin/health` count that used to falsely report "healthy" is now fixed (merged: 7568d75, PR #31 / MR !6)
+- 🟡 Multi-CA HA failover — HaManager **is** wired (main.rs:328-331) and runs when `[ha].enabled`; failover strategies, circuit breaker, and the health loop are exercised by `tests/ha_failover.rs`/`tests/multi_ca_ha.rs`. Residual gaps (#8): `QueueAndRetry` and its retry-queue machinery were unreachable and have been **deleted** — a failed enrollment is rejected, never re-routed to another issuer, because selecting one is an authorization decision; `[ha]` example configs are shipped (`kipuka.toml.example`, `contrib/local-dev/kipuka-ha.toml`); the HA-*disabled* `/admin/health` count that used to falsely report "healthy" is now fixed (merged: 7568d75, PR #31 / MR !6)
 - ✅ PKCS#11 HSM integration for CA key protection, and for subscriber keys when
   `[hsm].serverkeygen` is set (generic PKCS#11; vendors are library-path mappings, no
   FIPS-mode enforcement — #14)
