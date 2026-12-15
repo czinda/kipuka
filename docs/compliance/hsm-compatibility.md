@@ -158,7 +158,9 @@ pkcs11-tool --module /usr/lib/libkryoptic_pkcs11.so \
 
 **Known limitations:**
 - Software-only: no hardware protection for keys
-- Not FIPS 140-3 validated
+- FIPS 140-3 status not asserted by kipuka: it depends on the version and
+  operating configuration deployed. Use `[hsm].require_fips = "attested"` to
+  require the token's own `CKO_VALIDATION` claim at startup.
 - Token state stored on filesystem (default: `~/.local/share/kryoptic/`)
 - Suitable for CI and development only
 

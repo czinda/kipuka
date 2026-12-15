@@ -1,8 +1,21 @@
 //! Kryoptic software token provider.
 //!
-//! Kryoptic is a FIPS 140-3 validated software cryptographic module providing
-//! PKCS#11 2.40+ compliance. It's useful for development, testing, and
-//! environments where hardware HSM is not required.
+//! Kryoptic is a software cryptographic module providing PKCS#11 2.40+
+//! compliance. It is useful for development, testing, and environments
+//! where a hardware HSM is not required.
+//!
+//! # On its FIPS status
+//!
+//! This file and `docs/compliance/hsm-compatibility.md` contradicted each
+//! other on whether Kryoptic is FIPS 140-3 validated: this one asserted
+//! it, the doc denied it. Neither could be checked from here, and the
+//! validation status of any module is a moving fact tied to a specific
+//! version and operating configuration, so kipuka now asserts nothing
+//! either way. Set `[hsm].require_fips = "attested"` to make kipuka ask
+//! the token for its own `CKO_VALIDATION` claim at startup and refuse to
+//! start without one. kipuka records that claim; it does not verify it
+//! against the CMVP registry, and kipuka is not itself within any
+//! module's validated boundary.
 //!
 //! # Library Path
 //!
@@ -16,11 +29,11 @@
 //!
 //! - Local development without HSM hardware
 //! - CI/CD testing pipelines
-//! - FIPS 140-3 compliance in software-only deployments
+//! - Software-only deployments that do not need hardware key protection
 //!
 //! # Production Considerations
 //!
-//! While Kryoptic is FIPS 140-3 validated, it does NOT provide:
+//! Whatever its validation status, a software token does NOT provide:
 //! - Physical tamper protection
 //! - Hardware-backed key storage
 //! - Key extraction resistance
@@ -54,6 +67,23 @@ pub fn default_library_path() -> &'static str {
 /// Mechanisms supported by Kryoptic.
 ///
 /// Kryoptic implements full PKCS#11 2.40+ mechanism set.
+///
+/// # Advisory only
+///
+/// This list is **documentation**, not a gate. Nothing decides what
+/// kipuka will attempt from it: every mechanism check reads what the
+/// token itself reported through `C_GetMechanismList`, held in
+/// [`TokenCapabilities`](crate::capabilities::TokenCapabilities).
+///
+/// It stays because it tells an operator what to expect from this vendor
+/// before they have a token in hand, and because
+/// [`TokenCapabilities::log_drift_from`](crate::capabilities::TokenCapabilities::log_drift_from)
+/// warns at startup when a real token disagrees with it — so a list that
+/// goes stale gets noticed.
+///
+/// Note that no vendor list here names any `CKM_ML_*` mechanism. While
+/// these lists were the gate, that alone made HSM-backed ML-DSA and
+/// ML-KEM unreachable (#13), whatever the token could do.
 pub fn supported_mechanisms() -> Vec<MechanismType> {
     vec![
         // RSA

@@ -32,6 +32,33 @@ pub enum HsmProvider {
     ThalesTct,
 }
 
+/// What kipuka requires of the token's own FIPS claim.
+///
+/// # No setting here makes kipuka FIPS 140-3 validated
+///
+/// kipuka is not a cryptographic module, and its own cryptography sits
+/// outside any token's validated boundary: TLS through `ring`, OpenSSL
+/// through `native-ossl`, the RFC 5649 key unwrap used to export
+/// server-generated keys, and serial-number generation. A validated
+/// token protects the CA private key and performs its signatures; it
+/// does not place kipuka inside its validation. These settings check,
+/// and record, whether the *token* claims one.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum RequireFips {
+    /// Ask the token nothing. The default.
+    #[default]
+    Off,
+    /// Require the token to expose at least one `CKO_VALIDATION` object
+    /// at startup; refuse to start otherwise. The claim is recorded, not
+    /// verified against the CMVP registry.
+    Attested,
+    /// Reserved for checking the validation flag per operation.
+    /// **Not implemented** — refused at startup rather than silently
+    /// behaving as `attested`.
+    PerOperation,
+}
+
 /// `[hsm]` section — PKCS#11 HSM configuration.
 ///
 /// ```toml
@@ -92,6 +119,14 @@ pub struct HsmConfig {
     /// overrides this when present.
     pub pkcs11_uri: Option<String>,
 
+    /// What to require of the token's own FIPS validation claim.
+    ///
+    /// `"off"` (default), `"attested"`, or `"per-operation"` (accepted
+    /// and refused at startup — not implemented). See [`RequireFips`]
+    /// for what none of these can do.
+    #[serde(default)]
+    pub require_fips: RequireFips,
+
     /// Maximum concurrent PKCS#11 sessions.
     ///
     /// Limits the number of simultaneous signing operations to avoid
@@ -102,4 +137,55 @@ pub struct HsmConfig {
 
 fn default_max_sessions() -> usize {
     8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hsm(extra: &str) -> HsmConfig {
+        let toml = format!(
+            "provider = \"kryoptic\"\nlibrary_path = \"/usr/lib/libkryoptic.so\"\n\
+             pin = \"env:KIPUKA_HSM_PIN\"\n{extra}"
+        );
+        toml::from_str(&toml).unwrap_or_else(|e| panic!("parse {toml:?}: {e}"))
+    }
+
+    #[test]
+    fn require_fips_defaults_to_off() {
+        // A deployment that says nothing about FIPS must start exactly
+        // as it did before this setting existed.
+        assert_eq!(hsm("").require_fips, RequireFips::Off);
+    }
+
+    #[test]
+    fn each_posture_has_the_spelling_an_operator_writes() {
+        assert_eq!(hsm("require_fips = \"off\"").require_fips, RequireFips::Off);
+        assert_eq!(
+            hsm("require_fips = \"attested\"").require_fips,
+            RequireFips::Attested
+        );
+        // Kebab-case, not snake_case: the error below is what an
+        // operator sees if they guess wrong, so it must stay checkable.
+        assert_eq!(
+            hsm("require_fips = \"per-operation\"").require_fips,
+            RequireFips::PerOperation
+        );
+    }
+
+    #[test]
+    fn an_unknown_posture_is_refused_rather_than_defaulted() {
+        // Silently defaulting to `off` would turn a typo into a
+        // deployment that asks the token nothing while its operator
+        // believes otherwise.
+        let error = toml::from_str::<HsmConfig>(
+            "provider = \"kryoptic\"\nlibrary_path = \"/l.so\"\npin = \"env:P\"\n\
+             require_fips = \"required\"\n",
+        )
+        .expect_err("unknown posture");
+        assert!(
+            error.to_string().contains("require_fips"),
+            "the message must name the setting: {error}"
+        );
+    }
 }

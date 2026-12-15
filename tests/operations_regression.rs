@@ -405,3 +405,35 @@ fn every_enrollment_route_builds_its_profile_from_config() {
         );
     }
 }
+
+/// No mechanism gate may read a provider's static table again.
+///
+/// Those tables decided for years whether kipuka would attempt a key
+/// generation, and none of them named a `CKM_ML_*` mechanism, so
+/// HSM-backed ML-DSA and ML-KEM were unreachable whatever the token
+/// offered (#13). They are documentation now; the gate is
+/// `TokenCapabilities`, probed from the token.
+///
+/// The failure this guards against is silent: a reader of the crate sees
+/// `config.supported_mechanisms` in scope and uses it, and the gate goes
+/// back to consulting a hand-written list.
+#[test]
+fn no_mechanism_gate_reads_the_provider_tables() {
+    const GATES: &[&str] = &[
+        "crates/kipuka-hsm/src/key.rs",
+        "crates/kipuka-hsm/src/subscriber.rs",
+        "crates/kipuka-hsm/src/sign.rs",
+        "crates/kipuka-hsm/src/lib.rs",
+    ];
+
+    for path in GATES {
+        let full = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
+        let src = std::fs::read_to_string(&full)
+            .unwrap_or_else(|e| panic!("read {}: {e}", full.display()));
+        assert!(
+            !src.contains("supported_mechanisms"),
+            "{path} reads a provider's static mechanism table. Ask the token \
+             instead: TokenCapabilities::supports / ::require"
+        );
+    }
+}

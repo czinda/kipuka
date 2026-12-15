@@ -50,10 +50,10 @@ use cryptoki::types::Ulong;
 use tracing::{debug, info};
 use zeroize::Zeroizing;
 
+use crate::capabilities::TokenCapabilities;
 use crate::error::{HsmError, HsmResult};
 use crate::key::{EcdsaCurve, KeyAlgorithm};
 use crate::kwp::aes_kwp_unwrap;
-use crate::providers::HsmProviderConfig;
 use crate::slot::HsmSlot;
 
 /// A subscriber key pair generated inside the HSM and exported for delivery.
@@ -67,19 +67,6 @@ pub struct SubscriberKey {
 /// Size of the AES key-encryption key used to wrap the subscriber key out.
 const KEK_BYTES: usize = 32;
 
-fn require_mechanism(
-    config: &HsmProviderConfig,
-    mechanism: MechanismType,
-    what: &str,
-) -> HsmResult<()> {
-    if !config.supported_mechanisms.contains(&mechanism) {
-        return Err(HsmError::UnsupportedMechanism(format!(
-            "{what} is required for server-side key generation but is not supported by this token"
-        )));
-    }
-    Ok(())
-}
-
 /// Generate a subscriber key pair in the HSM and export it.
 ///
 /// The key is generated as a sensitive, extractable session object, wrapped out
@@ -88,18 +75,17 @@ fn require_mechanism(
 pub fn generate_subscriber_key(
     slot: &HsmSlot,
     algorithm: KeyAlgorithm,
-    config: &HsmProviderConfig,
+    capabilities: &TokenCapabilities,
 ) -> HsmResult<SubscriberKey> {
-    require_mechanism(config, MechanismType::AES_KEY_GEN, "CKM_AES_KEY_GEN")?;
-    require_mechanism(
-        config,
-        MechanismType::AES_KEY_WRAP_PAD,
-        "CKM_AES_KEY_WRAP_PAD",
-    )?;
+    // Required for server-side key generation: the subscriber key leaves
+    // the token wrapped under a token-generated AES key-encryption key.
+    capabilities.require(MechanismType::AES_KEY_GEN, "CKM_AES_KEY_GEN")?;
+    capabilities.require(MechanismType::AES_KEY_WRAP_PAD, "CKM_AES_KEY_WRAP_PAD")?;
 
     let session = slot.open_rw_session()?;
 
-    let (public_key, private_key) = generate_subscriber_key_pair(&session, algorithm, config)?;
+    let (public_key, private_key) =
+        generate_subscriber_key_pair(&session, algorithm, capabilities)?;
 
     // Everything from here must clean up the session objects on the way out.
     let result = export_wrapped(&session, private_key, algorithm);
@@ -137,7 +123,7 @@ pub fn generate_subscriber_key(
 fn generate_subscriber_key_pair(
     session: &Session,
     algorithm: KeyAlgorithm,
-    config: &HsmProviderConfig,
+    capabilities: &TokenCapabilities,
 ) -> HsmResult<(ObjectHandle, ObjectHandle)> {
     // Session objects: the key must not persist in the token's store.
     let common_private = || {
@@ -153,8 +139,7 @@ fn generate_subscriber_key_pair(
 
     match algorithm {
         KeyAlgorithm::Rsa(bits) => {
-            require_mechanism(
-                config,
+            capabilities.require(
                 MechanismType::RSA_PKCS_KEY_PAIR_GEN,
                 "CKM_RSA_PKCS_KEY_PAIR_GEN",
             )?;
@@ -179,11 +164,7 @@ fn generate_subscriber_key_pair(
                 })
         }
         KeyAlgorithm::Ecdsa(curve) => {
-            require_mechanism(
-                config,
-                MechanismType::ECC_KEY_PAIR_GEN,
-                "CKM_EC_KEY_PAIR_GEN",
-            )?;
+            capabilities.require(MechanismType::ECC_KEY_PAIR_GEN, "CKM_EC_KEY_PAIR_GEN")?;
             let public_template = vec![
                 Attribute::Token(false),
                 Attribute::Verify(true),

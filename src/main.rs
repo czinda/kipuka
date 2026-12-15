@@ -232,9 +232,29 @@ async fn run() -> Result<(), String> {
             kipuka::config::HsmProvider::ThalesTct => kipuka_hsm::HsmProvider::ThalesTct,
         };
 
-        Some(Arc::new(kipuka_hsm::HsmContext::new(
-            ctx, provider, slot, session,
-        )))
+        // Probing the token happens inside `HsmContext::new`, which
+        // fails rather than guessing what the token supports.
+        let hsm_context = kipuka_hsm::HsmContext::new(ctx, provider, slot, session)
+            .map_err(|e| format!("PKCS#11 capability probe failed: {e}"))?;
+
+        // Then hold the token to whatever FIPS posture was configured,
+        // once, at startup.  None of these postures makes kipuka itself
+        // FIPS 140-3 validated; see `config::RequireFips`.
+        let posture = match hsm_cfg.require_fips {
+            kipuka::config::RequireFips::Off => kipuka_hsm::capabilities::FipsPosture::Off,
+            kipuka::config::RequireFips::Attested => {
+                kipuka_hsm::capabilities::FipsPosture::Attested
+            }
+            kipuka::config::RequireFips::PerOperation => {
+                kipuka_hsm::capabilities::FipsPosture::PerOperation
+            }
+        };
+        hsm_context
+            .capabilities()
+            .check_fips_posture(posture)
+            .map_err(|e| format!("[hsm].require_fips: {e}"))?;
+
+        Some(Arc::new(hsm_context))
     } else {
         None
     };

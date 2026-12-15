@@ -71,6 +71,7 @@
 //! use kipuka_hsm::{
 //!     HsmSlot, HsmKeyPair, KeyAlgorithm, EcdsaCurve,
 //!     Pkcs11Context, sign_ecdsa,
+//!     capabilities::TokenCapabilities,
 //!     providers::HsmProvider,
 //! };
 //!
@@ -83,13 +84,17 @@
 //! // Find HSM slot
 //! let slot = HsmSlot::find_first_slot(&context)?;
 //!
+//! // Ask the token what it supports.  The provider's own mechanism list
+//! // is documentation about the vendor, not an answer about this token.
+//! let capabilities = TokenCapabilities::probe(&context, slot.slot())?;
+//!
 //! // Generate ECDSA P-256 key pair
 //! let key = HsmKeyPair::generate(
 //!     &slot,
 //!     KeyAlgorithm::Ecdsa(EcdsaCurve::P256),
 //!     "my-signing-key",
 //!     &[0x01, 0x02, 0x03], // CKA_ID
-//!     &config,
+//!     &capabilities,
 //! )?;
 //!
 //! // Sign a message digest
@@ -105,6 +110,7 @@
 //! use kipuka_hsm::{
 //!     HsmSlot, HsmKeyPair, KeyAlgorithm, MlDsaLevel,
 //!     Pkcs11Context, sign_ml_dsa,
+//!     capabilities::TokenCapabilities,
 //!     providers::HsmProvider,
 //! };
 //!
@@ -114,13 +120,18 @@
 //! let context = Pkcs11Context::new(&config.library_path)?;
 //! let slot = HsmSlot::find_first_slot(&context)?;
 //!
+//! // Whether this succeeds depends on what the token reports, not on
+//! // the provider table -- which lists no CKM_ML_* mechanism for any
+//! // vendor, and used to refuse this outright (#13).
+//! let capabilities = TokenCapabilities::probe(&context, slot.slot())?;
+//!
 //! // Generate ML-DSA-65 key pair
 //! let key = HsmKeyPair::generate(
 //!     &slot,
 //!     KeyAlgorithm::MlDsa(MlDsaLevel::L3),
 //!     "ml-dsa-signing-key",
 //!     &[0x04, 0x05, 0x06],
-//!     &config,
+//!     &capabilities,
 //! )?;
 //!
 //! // Sign a message (ML-DSA hashes internally)
@@ -131,6 +142,7 @@
 //! ```
 
 // Core modules
+pub mod capabilities;
 pub mod error;
 pub mod key;
 pub mod kwp;
@@ -171,6 +183,13 @@ pub struct HsmContext {
     session: std::sync::Mutex<Option<cryptoki::session::Session>>,
     /// The slot used for this context (needed for opening new sessions).
     slot: Option<HsmSlot>,
+    /// What the token reported it supports, probed once at startup.
+    ///
+    /// Every mechanism gate in the crate reads this. It replaced the
+    /// provider's static table, which could not know a particular
+    /// token's firmware, licence or FIPS mode — see
+    /// [`capabilities`] for why that mattered.
+    capabilities: capabilities::TokenCapabilities,
 }
 
 impl std::fmt::Debug for HsmContext {
@@ -189,19 +208,38 @@ unsafe impl Send for HsmContext {}
 unsafe impl Sync for HsmContext {}
 
 impl HsmContext {
-    /// Create a new HSM context with a logged-in session ready for signing.
+    /// Create a new HSM context with a logged-in session ready for
+    /// signing, probing the token for what it supports.
+    ///
+    /// The probe happens here rather than at each call site so that no
+    /// caller can skip it and fall back to a static table.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the token will not answer
+    /// `C_GetMechanismList`. This is deliberate: kipuka does not guess
+    /// what a token supports. See [`capabilities`].
     pub fn new(
         context: Pkcs11Context,
         provider: HsmProvider,
         slot: HsmSlot,
         session: cryptoki::session::Session,
-    ) -> Self {
-        Self {
+    ) -> HsmResult<Self> {
+        let capabilities = capabilities::TokenCapabilities::probe(&context, slot.slot())?;
+        capabilities.log_drift_from(provider);
+
+        Ok(Self {
             context,
             provider,
             session: std::sync::Mutex::new(Some(session)),
             slot: Some(slot),
-        }
+            capabilities,
+        })
+    }
+
+    /// What the token reported it supports.
+    pub fn capabilities(&self) -> &capabilities::TokenCapabilities {
+        &self.capabilities
     }
 
     pub fn placeholder() -> Self {
@@ -210,6 +248,10 @@ impl HsmContext {
             provider: HsmProvider::Kryoptic,
             session: std::sync::Mutex::new(None),
             slot: None,
+            // A placeholder has no token, so it reports no mechanisms:
+            // every gate refuses, which is the right answer for a
+            // context with nothing behind it.
+            capabilities: capabilities::TokenCapabilities::from_mechanisms(Vec::new()),
         }
     }
 
@@ -229,7 +271,7 @@ impl HsmContext {
                     .into(),
             )
         })?;
-        subscriber::generate_subscriber_key(slot, algorithm, &self.provider.config())
+        subscriber::generate_subscriber_key(slot, algorithm, &self.capabilities)
     }
 
     /// Check that the HSM session is initialized and the mutex is healthy.

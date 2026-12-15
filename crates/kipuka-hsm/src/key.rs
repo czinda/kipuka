@@ -1,7 +1,7 @@
 //! HSM key pair generation and management with PQC support.
 
+use crate::capabilities::TokenCapabilities;
 use crate::error::{HsmError, HsmResult};
-use crate::providers::HsmProviderConfig;
 use crate::slot::HsmSlot;
 use cryptoki::mechanism::{Mechanism, MechanismType};
 use cryptoki::object::{
@@ -87,7 +87,9 @@ impl HsmKeyPair {
     /// * `algorithm` - Key algorithm
     /// * `label` - Key label (CKA_LABEL)
     /// * `id` - Key ID (CKA_ID), typically SHA-1 hash of public key
-    /// * `provider_config` - Provider configuration
+    /// * `capabilities` - What the token reported it supports, from
+    ///   [`TokenCapabilities::probe`]. Not the provider's static table:
+    ///   see that module for why.
     ///
     /// # NIAP CA PP Compliance
     ///
@@ -104,22 +106,20 @@ impl HsmKeyPair {
         algorithm: KeyAlgorithm,
         label: &str,
         id: &[u8],
-        provider_config: &HsmProviderConfig,
+        capabilities: &TokenCapabilities,
     ) -> HsmResult<Self> {
         let session = slot.open_rw_session()?;
 
         let (public_key, private_key) = match algorithm {
-            KeyAlgorithm::Rsa(bits) => {
-                Self::generate_rsa(&session, bits, label, id, provider_config)?
-            }
+            KeyAlgorithm::Rsa(bits) => Self::generate_rsa(&session, bits, label, id, capabilities)?,
             KeyAlgorithm::Ecdsa(curve) => {
-                Self::generate_ecdsa(&session, curve, label, id, provider_config)?
+                Self::generate_ecdsa(&session, curve, label, id, capabilities)?
             }
             KeyAlgorithm::MlDsa(level) => {
-                Self::generate_ml_dsa(&session, level, label, id, provider_config)?
+                Self::generate_ml_dsa(&session, level, label, id, capabilities)?
             }
             KeyAlgorithm::MlKem(level) => {
-                Self::generate_ml_kem(&session, level, label, id, provider_config)?
+                Self::generate_ml_kem(&session, level, label, id, capabilities)?
             }
         };
 
@@ -137,16 +137,12 @@ impl HsmKeyPair {
         bits: u32,
         label: &str,
         id: &[u8],
-        config: &HsmProviderConfig,
+        capabilities: &TokenCapabilities,
     ) -> HsmResult<(ObjectHandle, ObjectHandle)> {
-        if !config
-            .supported_mechanisms
-            .contains(&MechanismType::RSA_PKCS_KEY_PAIR_GEN)
-        {
-            return Err(HsmError::UnsupportedMechanism(
-                "RSA key generation not supported by HSM".to_string(),
-            ));
-        }
+        capabilities.require(
+            MechanismType::RSA_PKCS_KEY_PAIR_GEN,
+            "CKM_RSA_PKCS_KEY_PAIR_GEN",
+        )?;
 
         let mechanism = Mechanism::RsaPkcsKeyPairGen;
 
@@ -182,16 +178,9 @@ impl HsmKeyPair {
         curve: EcdsaCurve,
         label: &str,
         id: &[u8],
-        config: &HsmProviderConfig,
+        capabilities: &TokenCapabilities,
     ) -> HsmResult<(ObjectHandle, ObjectHandle)> {
-        if !config
-            .supported_mechanisms
-            .contains(&MechanismType::ECC_KEY_PAIR_GEN)
-        {
-            return Err(HsmError::UnsupportedMechanism(
-                "ECDSA key generation not supported by HSM".to_string(),
-            ));
-        }
+        capabilities.require(MechanismType::ECC_KEY_PAIR_GEN, "CKM_ECC_KEY_PAIR_GEN")?;
 
         let mechanism = Mechanism::EccKeyPairGen;
 
@@ -227,18 +216,18 @@ impl HsmKeyPair {
         level: MlDsaLevel,
         label: &str,
         id: &[u8],
-        config: &HsmProviderConfig,
+        capabilities: &TokenCapabilities,
     ) -> HsmResult<(ObjectHandle, ObjectHandle)> {
-        // Check if HSM supports the standard ML-DSA mechanism
-        if !config
-            .supported_mechanisms
-            .contains(&MechanismType::ML_DSA_KEY_PAIR_GEN)
-        {
-            return Err(HsmError::PqcNotSupported(
-                "ML-DSA key generation (CKM_ML_DSA_KEY_PAIR_GEN) not supported by HSM. \
-                 Consider using SoftwarePqcFallback."
-                    .to_string(),
-            ));
+        // Asked of the token, not of a static vendor table.  Before
+        // this the table decided, and no provider's table listed any
+        // CKM_ML_* mechanism, so a token that offers ML-DSA was refused
+        // anyway (#13).
+        if !capabilities.supports(MechanismType::ML_DSA_KEY_PAIR_GEN) {
+            return Err(HsmError::PqcNotSupported(format!(
+                "CKM_ML_DSA_KEY_PAIR_GEN is not among the {} mechanisms this token \
+                 reports. Consider using SoftwarePqcFallback.",
+                capabilities.mechanisms().len()
+            )));
         }
 
         let mechanism = Mechanism::MlDsaKeyPairGen;
@@ -287,18 +276,14 @@ impl HsmKeyPair {
         level: MlKemLevel,
         label: &str,
         id: &[u8],
-        config: &HsmProviderConfig,
+        capabilities: &TokenCapabilities,
     ) -> HsmResult<(ObjectHandle, ObjectHandle)> {
-        // Check if HSM supports the standard ML-KEM mechanism
-        if !config
-            .supported_mechanisms
-            .contains(&MechanismType::ML_KEM_KEY_PAIR_GEN)
-        {
-            return Err(HsmError::PqcNotSupported(
-                "ML-KEM key generation (CKM_ML_KEM_KEY_PAIR_GEN) not supported by HSM. \
-                 Consider using SoftwarePqcFallback."
-                    .to_string(),
-            ));
+        if !capabilities.supports(MechanismType::ML_KEM_KEY_PAIR_GEN) {
+            return Err(HsmError::PqcNotSupported(format!(
+                "CKM_ML_KEM_KEY_PAIR_GEN is not among the {} mechanisms this token \
+                 reports. Consider using SoftwarePqcFallback.",
+                capabilities.mechanisms().len()
+            )));
         }
 
         let mechanism = Mechanism::MlKemKeyPairGen;

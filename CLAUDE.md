@@ -65,8 +65,16 @@ described working code as absent.
 - ✅ CMS SignedData verification and EnvelopedData construction (RFC 5652)
 - 🟡 Multi-CA HA failover — HaManager **is** wired (main.rs:328-331) and runs when `[ha].enabled`; failover strategies, circuit breaker, and the health loop are exercised by `tests/ha_failover.rs`/`tests/multi_ca_ha.rs`. Residual gaps (#8): `QueueAndRetry` and its retry-queue machinery were unreachable and have been **deleted** — a failed enrollment is rejected, never re-routed to another issuer, because selecting one is an authorization decision; `[ha]` example configs are shipped (`kipuka.toml.example`, `contrib/local-dev/kipuka-ha.toml`); the HA-*disabled* `/admin/health` count that used to falsely report "healthy" is now fixed (merged: 7568d75, PR #31 / MR !6)
 - ✅ PKCS#11 HSM integration for CA key protection, and for subscriber keys when
-  `[hsm].serverkeygen` is set (generic PKCS#11; vendors are library-path mappings, no
-  FIPS-mode enforcement — #14)
+  `[hsm].serverkeygen` is set (generic PKCS#11; vendors are library-path mappings).
+  Mechanism support is **probed from the token** with `C_GetMechanismList` at startup
+  (`kipuka-hsm::capabilities::TokenCapabilities`), fails closed, and is what every gate
+  reads; the per-vendor tables are advisory and a startup warning reports drift. 🟡
+  `[hsm].require_fips` (`off` default / `attested` / `per-operation`) checks the token's own
+  `CKO_VALIDATION` claim — `attested` requires one at startup and records it without
+  verifying it against CMVP; `per-operation` is accepted by config and refused at startup, not
+  implemented. **No setting makes kipuka FIPS 140-3 validated**: kipuka is not a cryptographic
+  module and its own crypto (ring via rustls, OpenSSL via native-ossl, the RFC 5649 unwrap,
+  serial generation) is outside any token boundary (#14)
 - ✅ Dogtag PKI integration (CA enrollment, KRA key generation, CMC passthrough)
 - ✅ mTLS and GSSAPI/Kerberos authentication; ✅ OTP authentication — validated directly
   against `otp_tokens` by `auth::otp` (SHA-256 hashed tokens, constant-time compare, atomic
@@ -87,7 +95,8 @@ described working code as absent.
 
 ### Not wired / partial today (see tracking issues #9–#26)
 These are advertised elsewhere but do **not** serve traffic in the current build:
-STAR runtime (#7), EST-coaps DTLS (#9), PQC issuance (#13), RFC 9688 CMC validation (#21).
+STAR runtime (#7), EST-coaps DTLS (#9), software PQC issuance (#13 — HSM-backed is now
+reachable, software is blocked by the OpenSSL version), RFC 9688 CMC validation (#21).
 
 Resolved since that audit, verified against this tree: server-side key generation (#17),
 CMS-EST routes (#10), OTP authentication (#6), serverkeygen over CoAP (#18), HSM-backed
@@ -140,13 +149,20 @@ Legend: ✅ working · 🟡 partial · ⛔ not wired at runtime (see #9–#26).
   ML-DSA-capable token. Composite ML-DSA is refused, marked `[CHECK]`. Enforcing both suites
   at once is refused at startup: their algorithm sets are disjoint. Unit-covered by
   `src/ca/issue.rs::cnsa2_tests`
-- ⛔ RFC 9688/9882/9936 (Post-Quantum ML-DSA/ML-KEM in CMS) — signing unreachable (no provider advertises the mechanisms) and CMC pairing validation absent (#13, #21)
+- 🟡 RFC 9688/9882/9936 (Post-Quantum ML-DSA/ML-KEM in CMS) — HSM-backed signing is no longer
+  gated by a static table: mechanisms are probed from the token, so a token offering
+  `CKM_ML_DSA_*` is used. Software signing is still blocked at build time (synta gates ML-DSA
+  on `cfg(ossl_mldsa)`, emitted at OpenSSL ≥3.3, while ML-DSA needs 3.5) and the PKCS#11 calls
+  are uncovered by CI. CMC pairing validation remains absent (#13, #21)
 - 🟡 RFC 7906 (NSA CMS Key Management Attributes)
 
 ### Compliance Frameworks
 - CA/B Forum Baseline Requirements (target)
 - NIAP CA Protection Profile v2.0 — Tier 1 authz/RBAC/lockout landed (issues #3–#7, MR !1); gap work ongoing
-- 🟡 FIPS 140-3 (via HSM) — depends on a FIPS-validated token; kipuka does not assert/enforce FIPS mode (#14)
+- 🟡 FIPS 140-3 (via HSM) — depends on a FIPS-validated token. `[hsm].require_fips =
+  "attested"` requires the token to expose a `CKO_VALIDATION` object at startup and records
+  the claim; nothing verifies it, `per-operation` is not implemented, and kipuka itself is
+  never within a module's validated boundary (#14)
 
 ### synta-cmc Coverage (RFC 5272 implementation)
 - ✅ PKIData/PKIResponse builders and parsers

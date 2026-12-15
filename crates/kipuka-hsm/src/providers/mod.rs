@@ -1,4 +1,11 @@
 //! HSM provider registry and vendor-specific configurations.
+//!
+//! A provider is a library-path mapping plus advisory notes. Its
+//! `supported_mechanisms` list is **documentation**: what kipuka will
+//! attempt on a token is decided by
+//! [`TokenCapabilities`](crate::capabilities::TokenCapabilities), probed
+//! from the token at startup. See that module for what went wrong while
+//! these lists were the gate.
 
 pub mod entrust;
 pub mod kryoptic;
@@ -16,7 +23,7 @@ pub enum HsmProvider {
     Entrust,
     /// Utimaco CryptoServer HSM.
     Utimaco,
-    /// Kryoptic software token (FIPS 140-3 module).
+    /// Kryoptic software token.
     Kryoptic,
     /// Thales Luna Cloud HSM (CSP).
     ThalesCsp,
@@ -31,7 +38,9 @@ pub struct HsmProviderConfig {
     pub provider: HsmProvider,
     /// Default PKCS#11 library path.
     pub library_path: String,
-    /// Supported PKCS#11 mechanisms.
+    /// Mechanisms this vendor's middleware is documented to support.
+    ///
+    /// Advisory. Not a gate — see the module documentation.
     pub supported_mechanisms: Vec<MechanismType>,
     /// Provider-specific notes and quirks.
     pub notes: Vec<String>,

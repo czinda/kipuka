@@ -52,7 +52,8 @@ fn token() -> Option<TokenUnderTest> {
 
     let provider = kipuka_hsm::providers::HsmProvider::Kryoptic;
     Some(TokenUnderTest {
-        context: kipuka_hsm::HsmContext::new(pkcs11, provider, slot, session),
+        context: kipuka_hsm::HsmContext::new(pkcs11, provider, slot, session)
+            .unwrap_or_else(|e| panic!("capability probe failed: {e}")),
     })
 }
 

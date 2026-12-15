@@ -50,6 +50,23 @@ pub fn default_library_path() -> &'static str {
 }
 
 /// Mechanisms supported by nShield HSMs.
+///
+/// # Advisory only
+///
+/// This list is **documentation**, not a gate. Nothing decides what
+/// kipuka will attempt from it: every mechanism check reads what the
+/// token itself reported through `C_GetMechanismList`, held in
+/// [`TokenCapabilities`](crate::capabilities::TokenCapabilities).
+///
+/// It stays because it tells an operator what to expect from this vendor
+/// before they have a token in hand, and because
+/// [`TokenCapabilities::log_drift_from`](crate::capabilities::TokenCapabilities::log_drift_from)
+/// warns at startup when a real token disagrees with it — so a list that
+/// goes stale gets noticed.
+///
+/// Note that no vendor list here names any `CKM_ML_*` mechanism. While
+/// these lists were the gate, that alone made HSM-backed ML-DSA and
+/// ML-KEM unreachable (#13), whatever the token could do.
 pub fn supported_mechanisms() -> Vec<MechanismType> {
     vec![
         // RSA

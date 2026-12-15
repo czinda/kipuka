@@ -32,6 +32,13 @@ library_path   = "/usr/lib/pkcs11/libkryoptic_pkcs11.so"
 pin            = "env:KIPUKA_HSM_PIN"
 token_label    = "kipuka-hsm"
 max_sessions   = 4
+# What to require of the token's own FIPS claim: "off" (default),
+# "attested" (the token must expose a CKO_VALIDATION object at startup, or
+# kipuka refuses to start), or "per-operation" (accepted by config and
+# refused at startup -- not implemented). None of these makes kipuka itself
+# FIPS 140-3 validated: kipuka is not a cryptographic module and its own
+# crypto sits outside any token's boundary.
+require_fips   = "off"
 
 # ── Certificate Authority (HSM-backed) ───────────────────────────────────
 [ca]

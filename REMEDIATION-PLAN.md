@@ -420,6 +420,57 @@ misleading "unsupported key type". **Report upstream to synta.**
 Repo contradiction to settle: `providers/kryoptic.rs:3,19,23` calls Kryoptic "FIPS 140-3
 validated"; `docs/compliance/hsm-compatibility.md:161` says it is not.
 
+#### DONE — commit `<pending-6.3>`
+
+`TokenCapabilities` (`crates/kipuka-hsm/src/capabilities.rs`) probes `C_GetMechanismList`
+once, inside `HsmContext::new` so no call site can skip it, and **fails closed**: a token that
+will not say what it supports stops startup rather than falling back to a table.
+
+All six mechanism gates now read the probe — `key.rs` (RSA, ECDSA, ML-DSA, ML-KEM) and
+`subscriber.rs` (AES key gen, AES-KWP, RSA, ECDSA). `tests/operations_regression.rs::
+no_mechanism_gate_reads_the_provider_tables` asserts none of them reads
+`supported_mechanisms` again; it fires on a reintroduced read.
+
+**This is the real content of #13.** The five static tables named no `CKM_ML_*` mechanism
+between them, and those tables were the gate, so `[hsm].serverkeygen` with an ML-DSA algorithm
+returned "not supported by HSM" on a token that supports it. The tokens were never the
+blocker; a hand-written list was. The tables survive as documentation, with
+`log_drift_from` warning at startup when a token disagrees, so a stale table gets noticed
+instead of quietly misdescribing a vendor.
+
+Both documented `cryptoki` traps were real and are handled: `MechanismType` derives neither
+`Hash` nor `Ord`, so the list is a linearly-searched `Vec` (a few dozen entries, consulted
+once per key generation); and `get_mechanism_list` silently drops mechanism values the crate
+cannot name, with no raw count recoverable, so `require` reports *what the token reported*
+rather than claiming the token lacks the mechanism. kipuka uses no vendor-defined mechanism,
+so none of its own gates is affected.
+
+`[hsm].require_fips` shipped three-state as planned — `off` (default) / `attested` /
+`per-operation` — over `CKO_VALIDATION` objects. `attested` requires the token to expose one
+at startup and refuses otherwise; the claim is recorded, never verified against CMVP.
+`per-operation` is **accepted by config and refused at startup**, with a message saying it is
+not implemented, rather than silently behaving as `attested` — which is the whole reason for
+shipping three states rather than a bool. Pinned by
+`per_operation_is_refused_rather_than_treated_as_attested` and by config round-trip tests
+covering the kebab-case spelling and the refusal of an unknown value.
+
+**In no configuration does kipuka become FIPS 140-3 validated.** That sentence is now in the
+code, in `config::RequireFips` and in `capabilities::FipsPosture`, naming what sits outside
+any token boundary: ring via rustls, OpenSSL via native-ossl, the RFC 5649 unwrap in `kwp.rs`,
+serial generation.
+
+The repo contradiction is settled by asserting nothing: `kryoptic.rs` claimed FIPS 140-3
+validation, `docs/compliance/hsm-compatibility.md` denied it, neither was checkable from here,
+and a module's validation status is specific to a version and operating configuration. Both
+now point at `require_fips = "attested"` as the way to ask the token itself.
+
+**Still open, unchanged:** software ML-DSA remains blocked at build time — synta gates its
+ML-DSA arms on `cfg(ossl_mldsa)`, emitted when `pkg-config --atleast-version 3.3.0 openssl`
+succeeds, while ML-DSA needs 3.5, so on 3.3/3.4 the code compiles in and fails at runtime with
+a misleading "unsupported key type". **Still to report upstream to synta.** And the PKCS#11
+calls themselves remain uncovered by CI (`tests/hsm_serverkeygen.rs` needs a token), so what is
+verified here is the gating logic, not a real `C_GetMechanismList` round trip.
+
 ### 6.4 CNSA 1.0 and 2.0 (#20) — 31–46 h; #21 deferred (§5)
 
 Hook `check_cnsa_profile` into **`issue_verified_request`** (`src/ca/issue.rs:461-481`), after
