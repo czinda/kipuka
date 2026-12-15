@@ -289,7 +289,29 @@ Plus **14 of the 17 empty test stubs** (`tests/est_enroll.rs`, `tests/est_cacert
 
 ## 6. Workstreams
 
-### 6.1 Test suite and CI — ~17.5 h (+6 optional)
+### 6.1 Test suite and CI — ~17.5 h (+6 optional) — **DONE**
+
+> **Landed** on `claude/gifted-curie-qqxno6`: W1 `86f7165`, W2 `aead0cc`, W3 `dfdfdc3`,
+> W4 `d348083`, W5+W9 `049130a`, CI flags `85888c5`.
+>
+> **468 passed / 0 failed / 66 ignored → 541 / 0 / 21.** Zero
+> `"stub: requires full server wiring"` ignores remain; all 45 were false. The 21 left are
+> a PKCS#11 token (6), OpenSSL 3.5+ or an ML-KEM placeholder (7), the declared CoAP
+> `todo!()` stubs (5), and HSM/PQC placeholders named as such (3).
+>
+> Beyond the planned scope: `tests/est_cacerts.rs` and `tests/est_enroll.rs` were ~80%
+> commented-out scaffolding with `todo!()` helpers, so the eleven tests in them were
+> *written*, not just un-ignored. `est_pqc_flow::csrattrs_pqc_oids` now configures an
+> ML-DSA OID and checks the published DER, so it tests what its name claims and runs
+> without OpenSSL 3.5. Two guards in `tests/operations_regression.rs` police the ignore
+> reasons and confine `todo!()`; both were verified to fail when their defect is
+> reintroduced.
+>
+> Not fixed, deliberately: the three `serverkeygen_mlkem*` tests request an **RSA** key,
+> so they carry no ML-KEM evidence at all. Their assertion and ignore reason now say so;
+> they are candidates for deletion rather than repair (#13). Also observed:
+> `/admin/cas` reports a CA's health as `"unknown"` while `/admin/health/ca` reports
+> `"Healthy"` for the same CA — pinned as-is, not addressed.
 
 The deliverable is **not** removing `#[ignore]`. Un-ignoring 45 tests without fixing their
 assertions makes the suite look 45 tests healthier while proving nothing more — the exact
@@ -552,8 +574,10 @@ BR §7.1.4.2 name scoping absent; RFC 9483 cited for RFC 9148.
 3. §6.4 composite ML-DSA arc fix *(a security control that silently does nothing)*
 4. §6.7 W18 — the two inverted doc comments *(15 minutes; they misdescribe a security control to the next person who reads them)*
 
-**Phase 1 — make the suite able to catch regressions.** §6.1 W1→W2→W3/W4→W5→W9. Everything
-after this is safer to land because the suite starts exercising the enroll path.
+**Phase 1 — make the suite able to catch regressions. ✅ COMPLETE.** §6.1
+W1→W2→W3/W4→W5→W9. The suite now exercises the enroll path end to end: a certificate is
+genuinely issued over HTTP, checked against the requested subject, and confirmed to reach
+the inventory — none of which any test did before. Everything after this is safer to land.
 
 **Phase 2 — close the advertised-but-absent gaps.** §6.2 (OCSP), §6.5 G1–G6 (`genm`),
 §6.6 deletions. Parallelisable.
