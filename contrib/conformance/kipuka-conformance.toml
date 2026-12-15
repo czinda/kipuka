@@ -27,6 +27,12 @@ organization   = "Kipuka Conformance"
 
 # ── EST Protocol — all operations enabled ───────────────────────────────
 [est]
+# Renewal Info (draft-ietf-lamps-est-renewal-info).  Configured here, not
+# in an [est.renewal_info] table: the window is expressed in days before
+# not_after, not as a percentage of the validity period.
+renewal_window_days     = 30
+renewal_retry_after_secs = 3600
+
 simpleenroll   = true
 simplereenroll = true
 csrattrs       = true
@@ -74,10 +80,12 @@ bearer_token   = "conformance-test-token"
 
 # ── STAR Certificates (RFC 8739) ────────────────────────────────────────
 [star]
-enabled           = true
-min_lifetime_secs = 3600
-max_lifetime_secs = 86400
-max_renewals      = 100
+enabled                      = true
+min_renewal_interval_secs    = 3600
+max_renewal_interval_secs    = 86400
+default_renewal_interval_secs = 3600
+max_lifetime_days            = 1
+max_active_orders            = 100
 
 # ── CMS-EST (RFC 8295) ─────────────────────────────────────────────────
 [cms_est]
@@ -86,11 +94,7 @@ enabled = true
 # ── Audit (NIAP FAU_GEN.1) ─────────────────────────────────────────────
 [audit]
 enabled   = true
-log_path  = "/dev/stdout"
+# Audit records go to the database and to the process log.  A file
+# [audit].log_path is rejected by config validation (the file sink and
+# its rotation settings are unsupported); use the external logging sink.
 log_to_db = true
-
-# ── Renewal Info (draft-ietf-lamps-est-renewal-info) ────────────────────
-[est.renewal_info]
-enabled             = true
-renewal_window_pct  = 50
-retry_after_seconds = 3600

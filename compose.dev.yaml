@@ -1,0 +1,48 @@
+# ── Kipuka EST Server — build from the working tree ────────────────────
+#
+# compose.yaml runs the PUBLISHED image, which will not contain local or
+# uncommitted changes.  Layer this override on top to build each kipuka
+# service from the repository's own Containerfile instead:
+#
+#   podman compose -f compose.yaml -f compose.dev.yaml --profile sskg up --build
+#   podman compose -f compose.yaml -f compose.dev.yaml --profile sskg-hsm up --build
+#
+# The build runs `cargo build --locked --release --all-features`, so the
+# first one is slow; later ones reuse the layer cache unless Cargo.lock or
+# the sources change.  Nothing else about the profile changes — the same
+# configs, volumes and ports apply.
+#
+# Verify afterwards:
+#   contrib/verify/verify-serverkeygen.sh
+# ────────────────────────────────────────────────────────────────────────
+
+services:
+  kipuka:
+    build: &kipuka_build
+      context: .
+      dockerfile: Containerfile
+    image: localhost/kipuka:dev
+
+  kipuka-pg:
+    build: *kipuka_build
+    image: localhost/kipuka:dev
+
+  kipuka-my:
+    build: *kipuka_build
+    image: localhost/kipuka:dev
+
+  kipuka-hsm:
+    build: *kipuka_build
+    image: localhost/kipuka:dev
+
+  kipuka-hsm-pg:
+    build: *kipuka_build
+    image: localhost/kipuka:dev
+
+  kipuka-sskg:
+    build: *kipuka_build
+    image: localhost/kipuka:dev
+
+  kipuka-sskg-hsm:
+    build: *kipuka_build
+    image: localhost/kipuka:dev
