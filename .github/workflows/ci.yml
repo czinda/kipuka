@@ -61,6 +61,14 @@ jobs:
         with:
           cache-on-failure: true
       - run: cargo test --workspace --locked --all-features
+      # Advisory: surfaces the tests excluded from the run above so that a
+      # skipped test is visible rather than silently green. Some need
+      # hardware or OpenSSL 3.5+ and some are unwritten stubs that panic,
+      # so this step reports and does not gate. tests/operations_regression.rs
+      # gates on every ignore stating a checkable reason.
+      - name: Report ignored tests (advisory)
+        continue-on-error: true
+        run: cargo test --workspace --locked --all-features -- --ignored
 
   # ── Documentation ──────────────────────────────────────────────────────────
   doc:

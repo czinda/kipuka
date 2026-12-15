@@ -124,8 +124,7 @@ async fn enroll_mldsa87() {
 
 /// Server-side keygen with ML-KEM-512.
 #[tokio::test]
-#[ignore = "placeholder: sends an RSA CSR, so it does not exercise ML-KEM at all; \
-real coverage needs the KRA-backed SSKG path (issue #13)"]
+#[ignore = "placeholder: sends an RSA CSR, so exercises no ML-KEM; needs the KRA-backed SSKG path (#13)"]
 async fn serverkeygen_mlkem512() {
     if !pqc_available() {
         eprintln!("SKIP: OpenSSL 3.5+ not available for ML-KEM-512 test");
@@ -158,8 +157,7 @@ async fn serverkeygen_mlkem512() {
 
 /// Server-side keygen with ML-KEM-768.
 #[tokio::test]
-#[ignore = "placeholder: sends an RSA CSR, so it does not exercise ML-KEM at all; \
-real coverage needs the KRA-backed SSKG path (issue #13)"]
+#[ignore = "placeholder: sends an RSA CSR, so exercises no ML-KEM; needs the KRA-backed SSKG path (#13)"]
 async fn serverkeygen_mlkem768() {
     if !pqc_available() {
         eprintln!("SKIP: OpenSSL 3.5+ not available for ML-KEM-768 test");
@@ -189,8 +187,7 @@ async fn serverkeygen_mlkem768() {
 
 /// Server-side keygen with ML-KEM-1024.
 #[tokio::test]
-#[ignore = "placeholder: sends an RSA CSR, so it does not exercise ML-KEM at all; \
-real coverage needs the KRA-backed SSKG path (issue #13)"]
+#[ignore = "placeholder: sends an RSA CSR, so exercises no ML-KEM; needs the KRA-backed SSKG path (#13)"]
 async fn serverkeygen_mlkem1024() {
     if !pqc_available() {
         eprintln!("SKIP: OpenSSL 3.5+ not available for ML-KEM-1024 test");
@@ -313,21 +310,54 @@ async fn enroll_composite_mldsa44_p256() {
 
 // ── CSR Attributes with PQC OIDs ────────────────────────────────────────────
 
-/// Verify /csrattrs can include PQC algorithm OIDs when configured.
-#[ignore = "stub: requires full server wiring"]
+/// /csrattrs returns the PQC algorithm OIDs it is configured with.
+///
+/// This test needs no PQC support from OpenSSL: it configures the attribute
+/// and reads back what the server publishes. The earlier version accepted
+/// "200 or 204" on a server configured with no attributes at all, so it held
+/// no evidence about PQC OIDs despite its name.
 #[tokio::test]
 async fn csrattrs_pqc_oids() {
-    let server = TestServer::start().await;
+    // ML-DSA-65, FIPS 204 / RFC 9881: 2.16.840.1.101.3.4.3.18.
+    const ML_DSA_65_OID: &str = "2.16.840.1.101.3.4.3.18";
+    const ML_DSA_65_DER: &[u8] = &[
+        0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12,
+    ];
+
+    let mut config = common::test_config();
+    config.est.csr_attributes = vec![ML_DSA_65_OID.to_string()];
+    let server = TestServer::start_with_config(config).await;
     let client = TestClient::new(&server.base_url());
 
     let resp = client.est_get("csrattrs").await;
     let status = resp.status();
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let body = resp.text().await.expect("csrattrs body readable");
 
-    // The test server may or may not have PQC OIDs configured.
-    // We verify the endpoint responds correctly; PQC OID content is
-    // validated only when the server is configured with PQC attributes.
+    assert_eq!(
+        status, 200,
+        "with an attribute configured /csrattrs must return 200, got {status}"
+    );
     assert!(
-        status == 200 || status == 204,
-        "GET /csrattrs should return 200 or 204, got: {status}"
+        content_type.contains("application/csrattrs"),
+        "RFC 7030 §4.5.2 requires application/csrattrs, got: {content_type}"
+    );
+
+    use base64::Engine as _;
+    let der = base64::engine::general_purpose::STANDARD
+        .decode(
+            body.chars()
+                .filter(|c| !c.is_ascii_whitespace())
+                .collect::<String>(),
+        )
+        .expect("csrattrs body must be base64");
+    assert!(
+        der.windows(ML_DSA_65_DER.len()).any(|w| w == ML_DSA_65_DER),
+        "the published attributes must encode {ML_DSA_65_OID}, got {der:02x?}"
     );
 }

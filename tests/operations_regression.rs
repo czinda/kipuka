@@ -238,3 +238,132 @@ fn every_enrollment_route_calls_enroll_authz() {
          must call enroll_authz::authorize_csr"
     );
 }
+
+/// Every `#[ignore]` in the integration suite must say something true.
+///
+/// Phase 1 of the remediation found 45 tests carrying
+/// `"stub: requires full server wiring"` on a fully wired server. Most were
+/// empty functions with their intended bodies left in comments, so running
+/// them with `--ignored` reported them as passing while they asserted
+/// nothing. The reason string is retired; this guard stops it coming back,
+/// and requires any new ignore to state a condition a reader can check.
+#[test]
+fn ignored_tests_state_a_checkable_reason() {
+    /// Reasons an ignore may give. A new entry here is a deliberate decision
+    /// to exclude a test from the default run, and needs to name the
+    /// environmental requirement or the gap that blocks it.
+    const APPROVED_PREFIXES: &[&str] = &[
+        // Hardware and library prerequisites the runner may not have.
+        "requires a PKCS#11 token",
+        "requires OpenSSL 3.5+",
+        // Written-down gaps, each pointing at the work that would close it.
+        "unwritten stub (todo!)",
+        "placeholder:",
+    ];
+    /// Retired: it was false for every test that carried it.
+    const RETIRED: &str = "stub: requires full server wiring";
+
+    let tests_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut checked = 0usize;
+    let mut offences = Vec::new();
+
+    for entry in std::fs::read_dir(&tests_dir).expect("tests/ is readable") {
+        let path = entry.expect("directory entry").path();
+        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path).expect("test file is readable");
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("?")
+            .to_string();
+
+        for (lineno, line) in source.lines().enumerate() {
+            let trimmed = line.trim_start();
+            if !trimmed.starts_with("#[ignore") {
+                continue;
+            }
+            checked += 1;
+            let reason = trimmed
+                .split_once('"')
+                .and_then(|(_, rest)| rest.rsplit_once('"').map(|(r, _)| r))
+                .unwrap_or("");
+            if reason.is_empty() {
+                offences.push(format!("{name}:{} — #[ignore] with no reason", lineno + 1));
+            } else if reason.starts_with(RETIRED) {
+                offences.push(format!(
+                    "{name}:{} — uses the retired reason {RETIRED:?}",
+                    lineno + 1
+                ));
+            } else if !APPROVED_PREFIXES.iter().any(|p| reason.starts_with(p)) {
+                offences.push(format!(
+                    "{name}:{} — reason {reason:?} matches no approved prefix; \
+                     add it to APPROVED_PREFIXES if excluding the test is intended",
+                    lineno + 1
+                ));
+            }
+        }
+    }
+
+    assert!(
+        checked > 0,
+        "the scan found no #[ignore] attributes at all, so it is not checking anything"
+    );
+    assert!(
+        offences.is_empty(),
+        "ignored tests must state a checkable reason:\n  {}",
+        offences.join("\n  ")
+    );
+}
+
+/// `todo!()` in the integration suite is confined to tests known to be unwritten.
+///
+/// A `todo!()` test panics rather than passing vacuously, which is the right
+/// failure mode, but it must be declared: an undeclared one is a test someone
+/// meant to finish.
+#[test]
+fn unwritten_tests_are_declared() {
+    /// Files whose tests are knowingly unwritten, with the reason their
+    /// `#[ignore]` carries. Shrink this list; do not grow it.
+    const DECLARED: &[&str] = &["est_coap_flow.rs"];
+
+    let tests_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut undeclared = Vec::new();
+
+    for entry in std::fs::read_dir(&tests_dir).expect("tests/ is readable") {
+        let path = entry.expect("directory entry").path();
+        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("?")
+            .to_string();
+        if DECLARED.contains(&name.as_str()) {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path).expect("test file is readable");
+        for (lineno, line) in source.lines().enumerate() {
+            // Skip the comment that documents this rule in the test files.
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            // Built at compile time so this guard does not match its own
+            // source and exempt the file it lives in.
+            if trimmed.contains(concat!("todo", "!("))
+                || trimmed.contains(concat!("unimplemented", "!("))
+            {
+                undeclared.push(format!("{name}:{}", lineno + 1));
+            }
+        }
+    }
+
+    assert!(
+        undeclared.is_empty(),
+        "these tests are unwritten but not declared in DECLARED:\n  {}",
+        undeclared.join("\n  ")
+    );
+}

@@ -11,7 +11,6 @@ use common::{TestClient, TestServer, generate_test_csr};
 // ── Authentication errors ───────────────────────────────────────────────────
 
 /// POST /simpleenroll with no authentication returns 401.
-#[ignore = "stub: requires full server wiring"]
 #[tokio::test]
 async fn simpleenroll_no_auth_returns_401() {
     let server = TestServer::start().await;
@@ -34,28 +33,31 @@ async fn simpleenroll_no_auth_returns_401() {
     );
 }
 
-/// POST /simpleenroll with an expired OTP returns 401.
-#[ignore = "stub: requires full server wiring"]
+/// POST /simpleenroll with an OTP that was never issued returns 401.
+///
+/// Genuine expiry is covered by `est_enroll::simpleenroll_with_expired_otp_returns_401`,
+/// which provisions a token with `ttl_seconds = 0`. This test was named for
+/// expiry but sends a fabricated token, which is a different rejection path.
 #[tokio::test]
-async fn simpleenroll_expired_otp_returns_401() {
+async fn simpleenroll_unknown_otp_returns_401() {
     let server = TestServer::start().await;
     let client = TestClient::new(&server.base_url());
 
     let (csr_der, _) = generate_test_csr("expired-otp-device.test", "rsa:2048");
 
-    // Use a fabricated OTP that does not exist in the store (simulates expired)
+    // A token that was never issued, presented for a plausible entity.
     let resp = client
         .est_post_csr(
             "simpleenroll",
             &csr_der,
-            Some(("", "expired-fake-token-value")),
+            Some(("expired-otp-device.test", "fabricated-token-value")),
         )
         .await;
 
     assert_eq!(
         resp.status(),
         401,
-        "POST /simpleenroll with expired/invalid OTP must return 401"
+        "POST /simpleenroll with an unknown OTP must return 401"
     );
 }
 
@@ -85,7 +87,6 @@ async fn simpleenroll_invalid_csr_returns_400() {
 }
 
 /// POST /simpleenroll with wrong Content-Type returns 415.
-#[ignore = "stub: requires full server wiring"]
 #[tokio::test]
 async fn simpleenroll_wrong_content_type_returns_415() {
     let server = TestServer::start().await;
@@ -103,7 +104,6 @@ async fn simpleenroll_wrong_content_type_returns_415() {
 }
 
 /// POST /simplereenroll with wrong Content-Type returns 415.
-#[ignore = "stub: requires full server wiring"]
 #[tokio::test]
 async fn simplereenroll_wrong_content_type_returns_415() {
     let server = TestServer::start().await;
@@ -121,7 +121,6 @@ async fn simplereenroll_wrong_content_type_returns_415() {
 }
 
 /// POST /fullcmc with wrong Content-Type returns 415.
-#[ignore = "stub: requires full server wiring"]
 #[tokio::test]
 async fn fullcmc_wrong_content_type_returns_415() {
     let server = TestServer::start().await;
@@ -139,7 +138,6 @@ async fn fullcmc_wrong_content_type_returns_415() {
 }
 
 /// POST /serverkeygen with wrong Content-Type returns 415.
-#[ignore = "stub: requires full server wiring"]
 #[tokio::test]
 async fn serverkeygen_wrong_content_type_returns_415() {
     let server = TestServer::start().await;
@@ -163,7 +161,6 @@ async fn serverkeygen_wrong_content_type_returns_415() {
 // ── Label errors ────────────────────────────────────────────────────────────
 
 /// GET /cacerts with an unknown label returns 404.
-#[ignore = "stub: requires full server wiring"]
 #[tokio::test]
 async fn cacerts_unknown_label_returns_404() {
     let server = TestServer::start().await;
@@ -174,7 +171,6 @@ async fn cacerts_unknown_label_returns_404() {
 }
 
 /// POST /simpleenroll on an unknown label returns 404.
-#[ignore = "stub: requires full server wiring"]
 #[tokio::test]
 async fn simpleenroll_unknown_label_returns_404() {
     let server = TestServer::start().await;
@@ -200,7 +196,6 @@ async fn simpleenroll_unknown_label_returns_404() {
 // ── Method errors ───────────────────────────────────────────────────────────
 
 /// GET /simpleenroll (wrong HTTP method) returns 405 or similar.
-#[ignore = "stub: requires full server wiring"]
 #[tokio::test]
 async fn simpleenroll_get_not_allowed() {
     let server = TestServer::start().await;
@@ -216,7 +211,6 @@ async fn simpleenroll_get_not_allowed() {
 }
 
 /// POST /cacerts (wrong HTTP method) returns 405 or similar.
-#[ignore = "stub: requires full server wiring"]
 #[tokio::test]
 async fn cacerts_post_not_allowed() {
     let server = TestServer::start().await;
@@ -236,7 +230,6 @@ async fn cacerts_post_not_allowed() {
 // ── Simplereenroll without mTLS ─────────────────────────────────────────────
 
 /// POST /simplereenroll without client certificate returns 401.
-#[ignore = "stub: requires full server wiring"]
 #[tokio::test]
 async fn simplereenroll_no_client_cert_returns_401() {
     let server = TestServer::start().await;
@@ -255,7 +248,6 @@ async fn simplereenroll_no_client_cert_returns_401() {
 // ── Empty body errors ───────────────────────────────────────────────────────
 
 /// POST /simpleenroll with empty body returns 400.
-#[ignore = "stub: requires full server wiring"]
 #[tokio::test]
 async fn simpleenroll_empty_body_returns_400() {
     let server = TestServer::start().await;

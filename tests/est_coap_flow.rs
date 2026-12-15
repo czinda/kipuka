@@ -6,13 +6,18 @@
 //! - Block-wise transfer for large PQC certificates
 //! - DTLS session reuse
 //!
-//! All tests are `#[ignore]` because they require:
-//! 1. CoAP support compiled in (`[coap]` config section)
-//! 2. A DTLS transport layer (not just HTTP)
-//! 3. A CoAP client library for Rust
+//! Every test here is an unwritten `todo!()` stub, and the reason each one
+//! gave for being `#[ignore]`d — that the CoAP or DTLS transport does not
+//! exist — is **false**. Both are implemented: `crates/kipuka-coap` serves
+//! EST over CoAP, `crates/kipuka-coap/src/dtls.rs` requires a client
+//! certificate and refuses to encrypt before the handshake completes, and
+//! `main.rs` binds the DTLS listener. Working coverage already lives in
+//! `tests/coap_serverkeygen.rs` and `tests/est_coap_authz.rs`, which pass.
 //!
-//! These tests serve as specification contracts — they define the expected
-//! behavior and will be enabled once the CoAP transport is implemented.
+//! What is missing is these tests, not the transport. They are kept as
+//! specification contracts for the cases the passing suites do not reach
+//! (block-wise transfer of a large certificate, DTLS session reuse, and the
+//! CoAP response-code mapping), and they panic rather than pass vacuously.
 
 #[allow(dead_code)]
 mod common;
@@ -26,7 +31,7 @@ use common::TestServer;
 /// RFC 9483 S4.1: The CoAP path for cacerts is `/est/crts` (abbreviated).
 /// The response uses CBOR content format with application/pkix-cert.
 #[tokio::test]
-#[ignore = "requires CoAP transport implementation"]
+#[ignore = "unwritten stub (todo!); CoAP /est/crts is served — see tests/coap_serverkeygen.rs"]
 async fn coap_get_cacerts() {
     let _server = TestServer::start().await;
 
@@ -57,7 +62,7 @@ async fn coap_get_cacerts() {
 /// RFC 9483 S4.2: simpleenroll over CoAP uses POST with a PKCS#10 payload.
 /// DTLS provides the transport-layer security (instead of TLS).
 #[tokio::test]
-#[ignore = "requires CoAP transport implementation"]
+#[ignore = "unwritten stub (todo!); CoAP enrollment works — see tests/est_coap_authz.rs"]
 async fn coap_post_simpleenroll() {
     let _server = TestServer::start().await;
 
@@ -82,7 +87,7 @@ async fn coap_post_simpleenroll() {
 /// (~1280 bytes for 6LoWPAN).  Block-wise transfer splits the payload
 /// across multiple CoAP messages.
 #[tokio::test]
-#[ignore = "requires CoAP transport with block-wise transfer"]
+#[ignore = "unwritten stub (todo!); RFC 7959 block-wise transfer is implemented but untested here"]
 async fn coap_blockwise_transfer_large_pqc_cert() {
     let _server = TestServer::start().await;
 
@@ -112,7 +117,7 @@ async fn coap_blockwise_transfer_large_pqc_cert() {
 /// workflows that issue multiple requests (cacerts → enroll → csrattrs),
 /// the DTLS session should be reused across requests.
 #[tokio::test]
-#[ignore = "requires DTLS transport implementation"]
+#[ignore = "unwritten stub (todo!); DTLS is implemented and mandatory — see crates/kipuka-coap/src/dtls.rs"]
 async fn coap_dtls_session_reuse() {
     let _server = TestServer::start().await;
 
@@ -141,7 +146,7 @@ async fn coap_dtls_session_reuse() {
 /// - 415 → 4.15 Unsupported Content-Format
 /// - 503 → 5.03 Service Unavailable
 #[tokio::test]
-#[ignore = "requires CoAP transport implementation"]
+#[ignore = "unwritten stub (todo!); the CoAP response-code mapping has no test"]
 async fn coap_error_response_codes() {
     let _server = TestServer::start().await;
 

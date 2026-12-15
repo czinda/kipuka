@@ -88,11 +88,13 @@ async fn est_full_enrollment_flow() {
     );
 
     // ── Step 5: GET /csrattrs ───────────────────────────────────────────
+    // The harness configures no CSR attributes, so this is determinate;
+    // est_pqc_flow::csrattrs_pqc_oids covers the configured case.
     let csrattrs_resp = client.est_get("csrattrs").await;
-    let csrattrs_status = csrattrs_resp.status();
-    assert!(
-        csrattrs_status == 200 || csrattrs_status == 204,
-        "GET /csrattrs should return 200 or 204, got: {csrattrs_status}"
+    assert_eq!(
+        csrattrs_resp.status(),
+        204,
+        "with no attributes configured /csrattrs must return 204"
     );
 
     // ── Step 6: Verify audit log ────────────────────────────────────────
@@ -109,7 +111,6 @@ async fn est_full_enrollment_flow() {
 }
 
 /// Verify that /cacerts is accessible without any authentication.
-#[ignore = "stub: requires full server wiring"]
 #[tokio::test]
 async fn cacerts_no_auth_required() {
     let server = TestServer::start().await;
@@ -124,7 +125,6 @@ async fn cacerts_no_auth_required() {
 }
 
 /// Verify that /cacerts with an unknown EST label returns 404.
-#[ignore = "stub: requires full server wiring"]
 #[tokio::test]
 async fn cacerts_unknown_label_returns_404() {
     let server = TestServer::start().await;
@@ -139,7 +139,6 @@ async fn cacerts_unknown_label_returns_404() {
 }
 
 /// Verify that /csrattrs returns a valid response.
-#[ignore = "stub: requires full server wiring"]
 #[tokio::test]
 async fn csrattrs_returns_valid_response() {
     let server = TestServer::start().await;
