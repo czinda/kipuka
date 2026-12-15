@@ -420,7 +420,7 @@ misleading "unsupported key type". **Report upstream to synta.**
 Repo contradiction to settle: `providers/kryoptic.rs:3,19,23` calls Kryoptic "FIPS 140-3
 validated"; `docs/compliance/hsm-compatibility.md:161` says it is not.
 
-#### DONE — commit `<pending-6.3>`
+#### DONE — commit `18cb222`
 
 `TokenCapabilities` (`crates/kipuka-hsm/src/capabilities.rs`) probes `C_GetMechanismList`
 once, inside `HsmContext::new` so no call site can skip it, and **fails closed**: a token that
