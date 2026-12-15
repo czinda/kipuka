@@ -309,6 +309,53 @@ impl TestClient {
             .expect("admin POST request failed")
     }
 
+    /// Provision a single-use OTP for `entity_id` and return the token value.
+    ///
+    /// Posts the request shape the handler actually accepts. Several tests sent
+    /// `{"subject": "..."}`, but [`GenerateOtpRequest`] requires `entity_id`
+    /// (`src/routes/admin/otp.rs`), so those requests were rejected 422 every
+    /// time — and because each call site wrapped the result in an
+    /// `if status.is_success()` guard, the suite reported success while never
+    /// provisioning an OTP. No test issued a certificate over HTTP as a result.
+    ///
+    /// Panics on any non-201 response rather than returning a `Result`: a test
+    /// that cannot provision an OTP has nothing left to assert, and silently
+    /// continuing is the failure mode this helper exists to remove.
+    ///
+    /// [`GenerateOtpRequest`]: kipuka::routes::admin::otp::GenerateOtpRequest
+    pub async fn provision_otp(&self, entity_id: &str) -> String {
+        let resp = self
+            .admin_post(
+                "otp/generate",
+                &serde_json::json!({ "entity_id": entity_id }),
+            )
+            .await;
+
+        let status = resp.status();
+        let body = resp
+            .text()
+            .await
+            .expect("OTP generate body must be readable");
+        assert_eq!(
+            status, 201,
+            "POST /admin/otp/generate must return 201 Created for \
+             entity_id={entity_id:?}, got {status}: {body}"
+        );
+
+        let json: serde_json::Value =
+            serde_json::from_str(&body).expect("OTP generate response must be JSON");
+        let token = json
+            .get("token")
+            .and_then(|v| v.as_str())
+            .unwrap_or_else(|| panic!("OTP generate response has no `token` field: {json}"))
+            .to_string();
+        assert!(
+            !token.is_empty(),
+            "OTP generate returned an empty token for entity_id={entity_id:?}"
+        );
+        token
+    }
+
     /// DELETE an admin endpoint with Bearer token auth.
     pub async fn admin_delete(&self, path: &str) -> reqwest::Response {
         self.inner
@@ -503,8 +550,16 @@ macro_rules! assert_est_pkcs7_content_type {
 macro_rules! assert_est_base64_der {
     ($body:expr) => {{
         use base64::Engine as _;
+        // RFC 7030 bodies are MIME base64, wrapped at 76 columns with CRLF.
+        // `trim()` alone leaves the embedded line breaks and the decoder
+        // rejects the first `\r`; this went unnoticed while no endpoint ever
+        // returned a body long enough to wrap.
+        let compact: String = $body
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace())
+            .collect::<String>();
         let decoded = base64::engine::general_purpose::STANDARD
-            .decode($body.trim())
+            .decode(&compact)
             .expect("response body is not valid base64");
         assert!(!decoded.is_empty(), "decoded DER body is empty");
         assert_eq!(

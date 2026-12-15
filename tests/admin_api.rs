@@ -14,32 +14,36 @@ use common::{TestClient, TestServer};
 // ── OTP Management ──────────────────────────────────────────────────────────
 
 /// POST /admin/otp/generate creates a new OTP and returns it.
-#[ignore = "stub: requires full server wiring"]
 #[tokio::test]
 async fn otp_generate_returns_token() {
+    const ENTITY: &str = "test-device.kipuka.test";
+
     let server = TestServer::start().await;
     let client = TestClient::new(&server.base_url());
 
     let resp = client
-        .admin_post(
-            "otp/generate",
-            &serde_json::json!({
-                "subject": "CN=test-device.kipuka.test"
-            }),
-        )
+        .admin_post("otp/generate", &serde_json::json!({"entity_id": ENTITY}))
         .await;
 
     let status = resp.status();
-    if status.is_success() {
-        let body: serde_json::Value = resp.json().await.unwrap();
-        assert!(
-            body.get("otp").is_some() || body.get("token").is_some(),
-            "OTP generate response must include an OTP/token field"
-        );
-    } else {
-        // Admin API may not be fully wired yet
-        eprintln!("WARN: OTP generate returned {status} — admin API may not be fully implemented");
-    }
+    let body = resp.text().await.expect("generate body readable");
+    assert_eq!(
+        status, 201,
+        "POST /admin/otp/generate must return 201, got {status}: {body}"
+    );
+
+    let json: serde_json::Value =
+        serde_json::from_str(&body).expect("generate response must be JSON");
+    let token = json
+        .get("token")
+        .and_then(|t| t.as_str())
+        .unwrap_or_else(|| panic!("generate response must carry a token: {body}"));
+    assert!(!token.is_empty(), "the issued token must not be empty");
+    assert_eq!(
+        json.get("entity_id").and_then(|e| e.as_str()),
+        Some(ENTITY),
+        "the response must echo the entity the token was issued for"
+    );
 }
 
 /// GET /admin/otp lists active OTP tokens.
@@ -81,46 +85,63 @@ async fn otp_revoke_nonexistent_returns_404() {
 }
 
 /// OTP generate → list → revoke lifecycle.
-#[ignore = "stub: requires full server wiring"]
 #[tokio::test]
 async fn otp_full_lifecycle() {
     let server = TestServer::start().await;
     let client = TestClient::new(&server.base_url());
 
-    // Step 1: Generate
-    let gen_resp = client
-        .admin_post(
-            "otp/generate",
-            &serde_json::json!({"subject": "CN=lifecycle-test.test"}),
-        )
-        .await;
+    // Step 1: Generate. /generate returns the token but no row id, so the id
+    // the revoke step needs has to come from the listing.
+    const ENTITY: &str = "lifecycle-test.test";
+    let token = client.provision_otp(ENTITY).await;
 
-    if !gen_resp.status().is_success() {
-        eprintln!("SKIP: OTP lifecycle test — admin API not fully wired");
-        return;
-    }
-
-    let gen_body: serde_json::Value = gen_resp.json().await.unwrap();
-    let otp_id = gen_body
+    // Step 2: List — the new token must appear, by entity, and unused.
+    let list_resp = client.admin_get("otp").await;
+    let list_status = list_resp.status();
+    let list_body = list_resp.text().await.expect("list body readable");
+    assert_eq!(
+        list_status, 200,
+        "GET /admin/otp must return 200, got {list_status}: {list_body}"
+    );
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(&list_body).expect("OTP listing must be a JSON array");
+    let row = rows
+        .iter()
+        .find(|r| r.get("entity_id").and_then(|e| e.as_str()) == Some(ENTITY))
+        .unwrap_or_else(|| panic!("the generated token must be listed: {list_body}"));
+    assert_eq!(
+        row.get("usage_count").and_then(serde_json::Value::as_i64),
+        Some(0),
+        "a freshly generated token must be unused"
+    );
+    // The listing must never leak the token itself (CLAUDE.md: never store or
+    // return plaintext OTP tokens).
+    assert!(
+        !list_body.contains(&token),
+        "the OTP listing must not disclose the plaintext token"
+    );
+    let otp_id = row
         .get("id")
         .and_then(|v| v.as_str())
-        .unwrap_or("unknown");
+        .unwrap_or_else(|| panic!("listed OTP must carry an id: {list_body}"));
 
-    // Step 2: List — verify the OTP appears
-    let list_resp = client.admin_get("otp").await;
-    if list_resp.status().is_success() {
-        let list_body = list_resp.text().await.unwrap();
-        // The generated OTP ID should appear in the list
-        // (exact format depends on implementation)
-        let _ = list_body;
-    }
-
-    // Step 3: Revoke
+    // Step 3: Revoke that id, and confirm it is gone.
     let revoke_resp = client.admin_delete(&format!("otp/{otp_id}")).await;
     let revoke_status = revoke_resp.status().as_u16();
     assert!(
-        revoke_status == 200 || revoke_status == 204 || revoke_status == 404,
-        "OTP revoke should return 200/204/404, got: {revoke_status}"
+        revoke_status == 200 || revoke_status == 204,
+        "revoking a live OTP must succeed, got {revoke_status}"
+    );
+
+    let after = client.admin_get("otp").await;
+    let after_body = after.text().await.expect("list body readable");
+    let after_rows: Vec<serde_json::Value> =
+        serde_json::from_str(&after_body).expect("OTP listing must be a JSON array");
+    assert!(
+        !after_rows
+            .iter()
+            .any(|r| r.get("id").and_then(|v| v.as_str()) == Some(otp_id)),
+        "the revoked OTP must no longer be listed: {after_body}"
     );
 }
 

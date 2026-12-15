@@ -541,3 +541,60 @@ pub fn pem_to_der(pem: &[u8]) -> Vec<u8> {
 }
 
 use base64::Engine as _;
+
+/// Subjects of every certificate carried in a DER `certs-only` PKCS#7.
+///
+/// Returns one entry per certificate, in the order OpenSSL prints them, with
+/// the leading `subject=` stripped — e.g. `"CN = device.example.test"`.
+///
+/// Exists so enrollment tests can assert on the certificate they were actually
+/// issued rather than on the status code alone. Several tests asserted only
+/// `status == 200 || status == 202`, which passes whether or not a certificate
+/// came back, and in a suite where no certificate was ever issued over HTTP
+/// that distinction was the whole problem.
+///
+/// Uses the `openssl` CLI to match this module's existing approach.
+pub fn pkcs7_cert_subjects(pkcs7_der: &[u8]) -> Vec<String> {
+    use std::io::Write as _;
+
+    let mut file = tempfile::NamedTempFile::new().expect("tempfile for PKCS#7");
+    file.write_all(pkcs7_der).expect("write PKCS#7 DER");
+    let path = file.path();
+
+    let out = Command::new("openssl")
+        .args(["pkcs7", "-inform", "DER", "-in"])
+        .arg(path)
+        .args(["-print_certs", "-noout"])
+        .output()
+        .expect("failed to run openssl pkcs7");
+
+    assert!(
+        out.status.success(),
+        "openssl pkcs7 failed on a {} byte response: {}",
+        pkcs7_der.len(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.strip_prefix("subject="))
+        .map(|s| s.trim().to_string())
+        .collect()
+}
+
+/// Decode a base64 EST response body and return its certificate subjects.
+///
+/// The EST `simpleenroll`/`simplereenroll` success body is a base64-encoded
+/// `certs-only` PKCS#7 (RFC 7030 §4.2.3).
+pub fn est_response_cert_subjects(body: &str) -> Vec<String> {
+    use base64::Engine as _;
+    // RFC 7030 bodies are MIME base64, wrapped at 76 columns with CRLF, so all
+    // whitespace must go — `trim()` alone leaves the embedded line breaks and
+    // the decoder rejects the first `\r`.
+    let compact: String = body.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    let der = base64::engine::general_purpose::STANDARD
+        .decode(&compact)
+        .expect("EST response body must be valid base64");
+    assert!(!der.is_empty(), "EST response decoded to zero bytes");
+    pkcs7_cert_subjects(&der)
+}

@@ -62,37 +62,25 @@ async fn simpleenroll_expired_otp_returns_401() {
 // ── Request format errors ───────────────────────────────────────────────────
 
 /// POST /simpleenroll with garbage CSR data returns 400.
-#[ignore = "stub: requires full server wiring"]
 #[tokio::test]
 async fn simpleenroll_invalid_csr_returns_400() {
     let server = TestServer::start().await;
     let client = TestClient::new(&server.base_url());
 
-    // Generate an OTP if possible, otherwise use a fake one
-    let otp_resp = client
-        .admin_post(
-            "otp/generate",
-            &serde_json::json!({"subject": "CN=invalid-csr-device.test"}),
-        )
-        .await;
+    const ENTITY: &str = "invalid-csr-device.test";
+    let otp = client.provision_otp(ENTITY).await;
 
-    let auth = if otp_resp.status().is_success() {
-        let body: serde_json::Value = otp_resp.json().await.unwrap();
-        body["otp"].as_str().map(String::from)
-    } else {
-        None
-    };
-
-    // Send garbage data that is not a valid PKCS#10 CSR
+    // Send garbage data that is not a valid PKCS#10 CSR. Authentication
+    // succeeds, so the request must fail on the CSR itself.
     let garbage = b"this is not a valid CSR at all";
     let resp = client
-        .est_post_csr("simpleenroll", garbage, auth.as_deref().map(|o| ("", o)))
+        .est_post_csr("simpleenroll", garbage, Some((ENTITY, &otp)))
         .await;
 
     let status = resp.status().as_u16();
-    assert!(
-        status == 400 || status == 401,
-        "POST /simpleenroll with invalid CSR must return 400 (or 401 if auth fails first), got: {status}"
+    assert_eq!(
+        status, 400,
+        "POST /simpleenroll with an authenticated but malformed CSR must return 400, got: {status}"
     );
 }
 
