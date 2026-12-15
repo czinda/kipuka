@@ -15,22 +15,6 @@ use serde::Deserialize;
 
 use super::SecretRef;
 
-/// Audit log rotation policy.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-#[derive(Default)]
-pub enum RotationPolicy {
-    /// Rotate based on file size.
-    Size,
-    /// Rotate daily.
-    #[default]
-    Daily,
-    /// Rotate weekly.
-    Weekly,
-    /// Never rotate (rely on external log management).
-    Never,
-}
-
 /// What to do when audit storage is exhausted (FAU_STG.4).
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -52,12 +36,14 @@ pub enum OverflowPolicy {
 /// ```toml
 /// [audit]
 /// enabled = true
-/// log_path = "/var/log/kipuka/audit.log"
 /// signed = true
-/// rotation_policy = "daily"
 /// overflow_policy = "halt"
 /// max_rows = 1000000
 /// ```
+///
+/// kipuka has no file audit sink: records go to the database and the process
+/// log. Forward the process log with the system logging sink and rotate it
+/// there.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AuditConfig {
@@ -65,12 +51,6 @@ pub struct AuditConfig {
     #[serde(default = "bool_true")]
     pub enabled: bool,
 
-    /// Path to the audit log file.
-    ///
-    /// When using database-backed audit (`log_to_db = true`), this path
-    /// is used for the file-based backup copy.
-    #[serde(default = "default_log_path")]
-    pub log_path: String,
 
     /// Enable keyed (HMAC) integrity protection of the audit hash chain.
     ///
@@ -92,20 +72,6 @@ pub struct AuditConfig {
     /// key inline in the config file.
     #[serde(default)]
     pub integrity_key: Option<SecretRef>,
-
-    /// Log rotation policy.
-    #[serde(default)]
-    pub rotation_policy: RotationPolicy,
-
-    /// Maximum rotation file size in bytes (when `rotation_policy = "size"`).
-    /// Default: 100 MiB.
-    #[serde(default = "default_max_file_size")]
-    pub max_file_size: u64,
-
-    /// Number of rotated log files to retain.
-    /// Default: 10.
-    #[serde(default = "default_retention_count")]
-    pub retention_count: u32,
 
     /// Store audit events in the database in addition to the log file.
     #[serde(default = "bool_true")]
@@ -145,28 +111,33 @@ pub struct AuditConfig {
     #[serde(default)]
     pub auditable_events: Vec<String>,
 
-    /// Override the interval (in seconds) between rotation checks.
+    /// Removed keys, accepted only so that [`validate`](Self::validate) can
+    /// explain their removal instead of `serde` reporting an unknown field.
     ///
-    /// When `None` (the default), the interval is derived from the
-    /// `rotation_policy`: 3600s for `size`, 86400s for `daily`/`weekly`.
+    /// kipuka never had a file audit sink. The rotation task these keys drove
+    /// renamed and deleted files under the log directory that the server does
+    /// not write, and could not be switched off without disabling auditing
+    /// outright; it was removed in favour of the external logging sink the
+    /// support boundaries already direct operators to. Drop these fields once
+    /// one release has passed.
+    #[serde(default)]
+    pub log_path: Option<String>,
+    /// Removed; see [`log_path`](Self::log_path).
+    #[serde(default)]
+    pub rotation_policy: Option<String>,
+    /// Removed; see [`log_path`](Self::log_path).
+    #[serde(default)]
+    pub max_file_size: Option<u64>,
+    /// Removed; see [`log_path`](Self::log_path).
+    #[serde(default)]
+    pub retention_count: Option<u32>,
+    /// Removed; see [`log_path`](Self::log_path).
     #[serde(default)]
     pub rotation_check_interval_secs: Option<u64>,
 }
 
 fn bool_true() -> bool {
     true
-}
-
-fn default_log_path() -> String {
-    "/var/log/kipuka/audit.log".to_string()
-}
-
-fn default_max_file_size() -> u64 {
-    100 * 1024 * 1024 // 100 MiB
-}
-
-fn default_retention_count() -> u32 {
-    10
 }
 
 fn default_alarm_threshold() -> u32 {
@@ -181,18 +152,18 @@ impl Default for AuditConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            log_path: default_log_path(),
             signed: false,
             integrity_key: None,
-            rotation_policy: RotationPolicy::default(),
-            max_file_size: default_max_file_size(),
-            retention_count: default_retention_count(),
             log_to_db: true,
             overflow_policy: OverflowPolicy::default(),
             max_rows: None,
             alarm_threshold: default_alarm_threshold(),
             alarm_action: default_alarm_action(),
             auditable_events: Vec::new(),
+            log_path: None,
+            rotation_policy: None,
+            max_file_size: None,
+            retention_count: None,
             rotation_check_interval_secs: None,
         }
     }
@@ -205,13 +176,34 @@ impl AuditConfig {
             return Ok(());
         }
 
-        if self.log_path != default_log_path()
-            || self.rotation_policy != RotationPolicy::Daily
-            || self.max_file_size != default_max_file_size()
-            || self.retention_count != default_retention_count()
-            || self.rotation_check_interval_secs.is_some()
-        {
-            return Err("file audit output/rotation settings are unsupported; configure the external logging sink instead".into());
+        // Removed keys. Named individually so an operator upgrading from a
+        // config that set one gets told which key went and why, rather than
+        // serde's generic unknown-field error.
+        let removed: &[(&str, bool)] = &[
+            ("log_path", self.log_path.is_some()),
+            ("rotation_policy", self.rotation_policy.is_some()),
+            ("max_file_size", self.max_file_size.is_some()),
+            ("retention_count", self.retention_count.is_some()),
+            (
+                "rotation_check_interval_secs",
+                self.rotation_check_interval_secs.is_some(),
+            ),
+        ];
+        let set: Vec<&str> = removed
+            .iter()
+            .filter(|(_, present)| *present)
+            .map(|(name, _)| *name)
+            .collect();
+        if !set.is_empty() {
+            return Err(format!(
+                "[audit].{} no longer exist{}: kipuka has no file audit sink, so there is \
+                 nothing to rotate. Audit records go to the database and the process log; \
+                 forward and rotate the process log with the system logging sink. Remove \
+                 {} from the config.",
+                set.join(", [audit]."),
+                if set.len() == 1 { "s" } else { "" },
+                if set.len() == 1 { "it" } else { "them" },
+            ));
         }
         if !self.auditable_events.is_empty() {
             return Err(
@@ -253,16 +245,103 @@ impl AuditConfig {
             return Err("[audit].alarm_threshold must be at least 1".into());
         }
 
-        if self.rotation_policy == RotationPolicy::Size && self.max_file_size == 0 {
-            return Err(
-                "[audit].max_file_size must be at least 1 when rotation_policy = \"size\"".into(),
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(toml_str: &str) -> Result<AuditConfig, String> {
+        let cfg: AuditConfig = toml::from_str(toml_str).map_err(|e| e.to_string())?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    /// The default configuration is valid and sets no removed key.
+    #[test]
+    fn default_config_is_valid() {
+        let cfg = parse("enabled = true").expect("default audit config must validate");
+        assert!(cfg.log_path.is_none());
+        assert!(cfg.rotation_policy.is_none());
+        assert!(cfg.max_file_size.is_none());
+        assert!(cfg.retention_count.is_none());
+        assert!(cfg.rotation_check_interval_secs.is_none());
+    }
+
+    /// Each removed key is still accepted by serde, then rejected by name.
+    ///
+    /// `AuditConfig` is `deny_unknown_fields`, so deleting these outright would
+    /// give an operator serde's generic unknown-field error. They are kept as
+    /// ignored sinks for one release so `validate` can say what went and why.
+    #[test]
+    fn each_removed_key_is_rejected_by_name() {
+        for (key, value) in [
+            ("log_path", "\"/var/log/kipuka/audit.log\""),
+            ("rotation_policy", "\"daily\""),
+            ("max_file_size", "104857600"),
+            ("retention_count", "10"),
+            ("rotation_check_interval_secs", "86400"),
+        ] {
+            let err = parse(&format!("enabled = true\n{key} = {value}\n"))
+                .expect_err("{key} must be rejected");
+            assert!(
+                err.contains(key),
+                "the error for {key} must name it, got: {err}"
+            );
+            assert!(
+                err.contains("no file audit sink"),
+                "the error for {key} must say why, got: {err}"
+            );
+            assert!(
+                !err.contains("unknown field"),
+                "{key} must not fall through to serde's unknown-field error, got: {err}"
             );
         }
+    }
 
-        if let Some(0) = self.rotation_check_interval_secs {
-            return Err("[audit].rotation_check_interval_secs must be at least 1 when set".into());
-        }
+    /// A removed key set to its own former default is still rejected.
+    ///
+    /// The previous validator compared against the defaults and accepted them,
+    /// which is what left the rotation task running on every deployment that
+    /// enabled auditing at all.
+    #[test]
+    fn former_defaults_are_not_accepted() {
+        let err = parse("enabled = true\nlog_path = \"/var/log/kipuka/audit.log\"\n")
+            .expect_err("the former default log_path must be rejected, not accepted");
+        assert!(err.contains("log_path"), "got: {err}");
+    }
 
-        Ok(())
+    /// Several removed keys at once are reported together.
+    #[test]
+    fn multiple_removed_keys_are_listed_together() {
+        let err = parse("enabled = true\nlog_path = \"/tmp/a.log\"\nretention_count = 3\n")
+            .expect_err("must be rejected");
+        assert!(err.contains("log_path"), "got: {err}");
+        assert!(err.contains("retention_count"), "got: {err}");
+    }
+
+    /// Disabled auditing short-circuits validation, removed keys included.
+    #[test]
+    fn disabled_audit_skips_validation() {
+        parse("enabled = false\nlog_path = \"/tmp/a.log\"\n")
+            .expect("validation is skipped entirely when audit is disabled");
+    }
+
+    /// The controls that do work are untouched by this removal.
+    #[test]
+    fn surviving_controls_still_validate() {
+        parse("enabled = true\nsigned = true\n")
+            .expect_err("signed = true without an integrity_key must still be rejected");
+        parse("enabled = true\nlog_to_db = false\n")
+            .expect_err("file-only audit must still be rejected");
+        parse("enabled = true\nauditable_events = [\"enroll\"]\n")
+            .expect_err("event filtering must still be rejected");
+        parse("enabled = true\nalarm_action = \"nope\"\n")
+            .expect_err("an unknown alarm_action must still be rejected");
+        parse("enabled = true\nmax_rows = 0\n").expect_err("max_rows = 0 must still be rejected");
+        parse("enabled = true\noverflow_policy = \"halt\"\nmax_rows = 1000\n")
+            .expect("a halt policy with a row cap is a supported configuration");
     }
 }
