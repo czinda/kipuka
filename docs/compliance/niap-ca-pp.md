@@ -81,7 +81,7 @@ the corresponding kipuka implementation.
 
 | SFR | Title | Status | kipuka Implementation |
 |-----|-------|--------|----------------------|
-| FTP_TRP.1 | Trusted Path | Done | All EST operations over TLS 1.2+ with three authentication methods: mTLS with certificate chain validation and revocation checking (OCSP + CRL), GSSAPI/Kerberos authentication via libgssapi (SPNEGO token validation, AP-REQ processing), and OTP with argon2id password hashing and timing-safe comparison. CMS-EST (RFC 8295) for message-level security when TLS is terminated by a proxy. Admin API over separate TLS endpoint with mTLS requirement. |
+| FTP_TRP.1 | Trusted Path | Done | All EST operations over TLS 1.2+ with three authentication methods: mTLS with certificate chain validation and revocation checking (OCSP + CRL), GSSAPI/Kerberos authentication via libgssapi (SPNEGO token validation, AP-REQ processing), and OTP with SHA-256 hashing of a 256-bit CSPRNG token and constant-time comparison (not a password-hashing KDF: the token is high-entropy, so no salt or work factor applies, and no argon2 exists in the tree). CMS-EST (RFC 8295) for message-level security when TLS is terminated by a proxy. Admin API over separate TLS endpoint with mTLS requirement. |
 | FTP_ITC.1 | Inter-TSF Trusted Channel | Done | PKCS#11 communication (local or network HSM), database connections with TLS, syslog over TLS for remote audit, Dogtag PKI integration over mTLS (agent certificate authentication), and CMP v3 message protection (signature-based and MAC-based). |
 
 ## Operational Environment Requirements

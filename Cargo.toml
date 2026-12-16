@@ -130,6 +130,12 @@ default-run = "kipuka"
 name = "kipuka"
 path = "src/main.rs"
 
+# Renders docs/capabilities.toml into docs/capabilities.md.  Not part of the
+# server; `default-run` keeps `cargo run` pointing at kipuka.
+[[bin]]
+name = "render-capabilities"
+path = "src/bin/render_capabilities.rs"
+
 [dependencies]
 kipuka-coap.workspace = true
 kipuka-dogtag.workspace = true

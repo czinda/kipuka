@@ -1,0 +1,576 @@
+#  kipuka capability register — the single source of truth
+#
+#  Five documents each used to carry their own copy of kipuka's capability
+#  status: README.md, CLAUDE.md, AGENTS.md, docs/compliance/*.md and the
+#  shipped dashboard in web/js/app.js.  They drifted independently, in both
+#  directions: README claimed CNSA validation that did not exist, while the
+#  dashboard told live operators that four working endpoints were "Not
+#  implemented".  Issues were filed against working code (#10, #11, #17)
+#  because a stale comment said it was disabled.
+#
+#  The fix is not to rewrite them more carefully.  It is to make one file
+#  normative and check the others against it.  This is that file, and
+#  tests/capability_claims.rs is the check.
+#
+#  ── Fields ───────────────────────────────────────────────────────────────
+#
+#  id        stable identifier, referenced from prose
+#  name      how to describe it to a reader
+#  status    working | partial | not-wired | out-of-scope
+#  default   on | off | n-a  — whether it serves traffic out of the box
+#  rfcs      RFC numbers, as numbers.  A number here is a claim that the
+#            document applies, not that conformance is established.
+#  code      "path:line" entries.  Every one is checked to exist.
+#  tests     test files that exercise it.  A `working` capability must cite
+#            at least one, and it must contain a test that is not #[ignore]d.
+#  issues    tracking issues.  A capability that is not `working` must cite
+#            at least one that is open in docs/issues.json.
+#  notes     what the status does not say on its own.  Required for anything
+#            that is not plainly `working`.
+#
+#  ── On `out-of-scope` ────────────────────────────────────────────────────
+#
+#  The ✅/🟡/⛔ legend in CLAUDE.md has no category for "this is not a thing
+#  kipuka conforms to, by design".  That absence is why the renewal routes
+#  and EST-coaps kept being labelled ⛔ against RFC 8739 and RFC 9483 — a
+#  reader saw a gap where there was a boundary.  `out-of-scope` is that
+#  category.  See docs/support-boundaries.md, which is the prose reference.
+#
+#  ── What no status in this file asserts ──────────────────────────────────
+#
+#  Nothing here establishes RFC conformance, NIAP certification, FIPS module
+#  validation or CA/B Forum compliance.  Those require independent
+#  interoperability evidence and evaluation, which unit tests, algorithm
+#  names and source review do not supply.
+
+schema_version = 1
+
+# ── EST core (RFC 7030) ───────────────────────────────────────────────────
+
+[[capability]]
+id = "est-cacerts"
+name = "/cacerts — CA certificate distribution"
+status = "working"
+default = "on"
+rfcs = [7030, 8951]
+code = ["src/routes/cacerts.rs:1"]
+tests = ["tests/est_full_flow.rs"]
+
+[[capability]]
+id = "est-simpleenroll"
+name = "/simpleenroll — initial enrollment"
+status = "working"
+default = "on"
+rfcs = [7030, 8951, 2986]
+code = ["src/routes/simpleenroll.rs:1", "src/ca/issue.rs:1"]
+tests = ["tests/est_full_flow.rs", "tests/csr_pop.rs", "tests/otp_auth.rs"]
+
+[[capability]]
+id = "est-simplereenroll"
+name = "/simplereenroll — re-enrollment"
+status = "working"
+default = "on"
+rfcs = [7030, 8951]
+code = ["src/routes/simplereenroll.rs:1"]
+tests = ["tests/est_full_flow.rs", "tests/dogtag_reenroll.rs"]
+
+[[capability]]
+id = "est-csrattrs"
+name = "/csrattrs — CSR attributes template"
+status = "working"
+default = "on"
+rfcs = [7030, 9908]
+code = ["src/routes/csrattrs.rs:1"]
+tests = ["tests/est_full_flow.rs"]
+
+[[capability]]
+id = "est-serverkeygen"
+name = "/serverkeygen — server-side key generation"
+status = "working"
+default = "off"
+rfcs = [7030]
+code = ["src/routes/serverkeygen.rs:1"]
+tests = [
+    "tests/serverkeygen_protocol_response.rs",
+    "tests/serverkeygen_encrypted_key.rs",
+    "tests/coap_serverkeygen.rs",
+]
+notes = """
+Opt-in by design: `[est].serverkeygen` is false by default, because a server
+that generates subscriber keys is a different trust proposition from one that
+only signs what a client sends.  Three backends — Dogtag SSKG with KRA
+archival, local software, and local HSM.  kipuka never escrows the key.
+
+Local ML-KEM is refused: a KEM key cannot self-sign the request the local path
+rebuilds, so ML-KEM needs the KRA-backed path.
+
+The HSM backend's PKCS#11 calls are not covered by CI — tests/hsm_serverkeygen.rs
+needs a real token.
+"""
+
+[[capability]]
+id = "est-fullcmc"
+name = "/fullcmc — Full CMC enrollment"
+status = "working"
+default = "off"
+rfcs = [7030, 5272, 6402, 4211]
+code = ["src/routes/fullcmc.rs:1", "src/ca/protocol.rs:1"]
+tests = ["tests/fullcmc_crmf.rs"]
+issues = [16]
+notes = """
+Opt-in: gated by `[est].fullcmc`, false by default.  Accepts both PKCS#10
+(`tcr`) and CRMF (`crm`) body parts; failures are reported per body part with
+the matching CMCFailInfo.
+
+#16 is closable.  The route was registered all along — a "TODO: re-enable"
+comment above it is why the issue was filed.
+"""
+
+[[capability]]
+id = "est-renewal-info"
+name = "/renewal-info — renewal hints"
+status = "working"
+default = "on"
+rfcs = []
+code = ["src/routes/renewal_info.rs:1"]
+tests = ["tests/est_full_flow.rs"]
+notes = """
+Tracks draft-ietf-lamps-est-renewal-info.  A draft is not an RFC and the
+draft may change, so no RFC number is claimed.  Deliberately
+label-independent: the cert_id (AKI plus serial) identifies a certificate
+whichever label enrolled it.
+"""
+
+# ── Other enrollment protocols ────────────────────────────────────────────
+
+[[capability]]
+id = "cms-est"
+name = "CMS-wrapped EST endpoints at /cms/*"
+status = "working"
+default = "on"
+rfcs = [8295, 5652]
+code = ["src/routes/cms_est.rs:1", "src/routes/est.rs:32"]
+tests = ["tests/serverkeygen_protocol_response.rs"]
+issues = [10]
+notes = """
+#10 is closable: the router nest has been live in est_router.  A comment in
+routes/mod.rs claiming the routes were "disabled pending synta-cmc API update"
+sat above no code at all and is why the issue was filed.
+
+RFC 8295 also specifies PAL packages; those are not implemented, so this is
+not RFC 8295 conformance.  See docs/support-boundaries.md.
+"""
+
+[[capability]]
+id = "cmp"
+name = "CMP at /.well-known/cmp"
+status = "partial"
+default = "on"
+rfcs = [4210, 9810, 9480]
+code = ["src/routes/cmp.rs:1"]
+tests = ["tests/cmp_genm.rs"]
+issues = [15]
+notes = """
+Routes ir/cr/kur/rr/genm with signature and password-based MAC protection.
+genm answers id-it-caCerts and a minimal id-it-certReqTemplate (issuer only,
+no publicKey), and reports anything else in id-it-unsupportedOIDs rather than
+dropping it.  Request/response ASN.1 coverage within the other types is
+partial, which is what #15 should be narrowed to.
+
+The id-it-* constants are transcribed locally — synta generates none — and
+pinned against the registry by a test.
+"""
+
+[[capability]]
+id = "autorenew"
+name = "Automatic-renewal orders at /est/star"
+status = "working"
+default = "off"
+rfcs = []
+code = ["src/star/mod.rs:1", "src/routes/star.rs:1", "src/main.rs:338"]
+tests = ["tests/star_flow.rs"]
+issues = [7]
+notes = """
+#7 is closable: StarManager is constructed and restored at main.rs:338 and the
+renewal task spawned at :362, when `[star].enabled`.  The 503 the issue
+describes is what an operator gets with the feature switched off, which is
+correct.
+
+The renewal *model* is the one RFC 8739 specifies for ACME, served over EST.
+That is not the ACME protocol and is not RFC 8739 conformance — see
+capability `acme-star` below.  No RFC is claimed here.
+"""
+
+[[capability]]
+id = "acme-star"
+name = "ACME STAR extension"
+status = "out-of-scope"
+default = "n-a"
+rfcs = [8739]
+code = ["src/star/mod.rs:1"]
+tests = []
+notes = """
+Not implemented and not planned: kipuka is an EST server, so there is no ACME
+account, order encoding, directory or urn:ietf:params:acme:error:* problem
+document.  Listed because 23 code sites used to assert §-level RFC 8739
+conformance in direct contradiction of docs/support-boundaries.md.
+
+Labelled out-of-scope rather than not-wired: there is nothing here to wire.
+"""
+
+# ── Transport ─────────────────────────────────────────────────────────────
+
+[[capability]]
+id = "coap"
+name = "EST over CoAP"
+status = "working"
+default = "off"
+rfcs = [7252, 7959, 9148, 8710]
+code = ["crates/kipuka-coap/src/server.rs:1401", "src/main.rs:378"]
+tests = ["tests/est_coap_authz.rs", "tests/coap_serverkeygen.rs"]
+issues = [9]
+notes = """
+DTLS is implemented and mandatory, not absent: CoapDtlsServer::bind builds a
+DtlsContext with client-certificate verification, and every datagram passes
+through DtlsConnection::receive.  There is no plaintext datapath to fall back
+to.  #9 should be narrowed to what is actually missing — no automated
+handshake test — not closed.
+
+serverkeygen over CoAP returns key and certificate in an RFC 8710
+multipart/core container.  The part ordering has not been re-checked against
+RFC 9148 (the IETF hosts are blocked from this build environment) and is
+pinned by tests/coap_serverkeygen.rs as-is.
+
+A Dogtag-backed label is HTTP-only.
+"""
+
+[[capability]]
+id = "lightweight-cmp-profile"
+name = "Lightweight CMP Profile"
+status = "out-of-scope"
+default = "n-a"
+rfcs = [9483]
+code = []
+tests = []
+notes = """
+No conformance claim.  Listed because 16 sites cited RFC 9483 for EST-coaps,
+which is RFC 9148 — five of them carrying section numbers from this document.
+Keeping the row makes the distinction hard to lose again.
+"""
+
+[[capability]]
+id = "tls-ocsp-stapling"
+name = "OCSP stapling in the TLS handshake"
+status = "working"
+default = "off"
+rfcs = [6066, 6960, 7633]
+code = ["src/tls/mod.rs:1"]
+tests = ["tests/tls_ocsp_stapling.rs"]
+issues = [12]
+notes = """
+#12 is closable.  Enabled by `[tls.ocsp_stapling]`, absent by default.
+`soft_fail = false` refuses to start if the first fetch fails and stops
+stapling a cached response once its nextUpdate has passed.  The responder URL
+comes from the certificate's AIA extension when not configured.
+
+A must-staple certificate (RFC 7633) makes stapling mandatory at startup;
+detection parses the TLS Feature extension rather than scanning bytes, so
+status_request_v2 and the OID nested in an unrelated extension are no longer
+false positives.
+"""
+
+[[capability]]
+id = "mtls-auth"
+name = "mTLS client authentication"
+status = "working"
+default = "off"
+rfcs = [7030, 5280]
+code = ["src/auth/mtls.rs:1"]
+tests = ["tests/tls_client_auth.rs", "tests/auth_security_regression.rs"]
+
+[[capability]]
+id = "otp-auth"
+name = "One-time-password authentication"
+status = "working"
+default = "off"
+rfcs = [7030]
+code = ["src/auth/otp.rs:1"]
+tests = ["tests/otp_auth.rs", "tests/auth_capacity_regression.rs"]
+issues = [6]
+notes = """
+#6 is closable.  Validated directly against otp_tokens: SHA-256 hashed,
+constant-time compare, atomic single-use consume, lockout, audited on
+rejection.  The OtpStore::placeholder() the issue describes was never read and
+has been removed.
+
+The hash is an unsalted SHA-256 of a 256-bit CSPRNG token.  That is sound for
+a high-entropy secret but is not a password-hashing KDF, and must not be
+described as argon2id — docs/compliance/niap-ca-pp.md said so, wrongly.
+
+kipuka-otp's DbOtpStore, OtpGenerator and OtpValidator remain unused by the
+server.
+"""
+
+[[capability]]
+id = "gssapi-auth"
+name = "GSSAPI / Kerberos authentication"
+status = "working"
+default = "off"
+rfcs = [4559]
+code = ["src/auth/gssapi.rs:1"]
+tests = ["tests/auth_security_regression.rs"]
+
+# ── Revocation ────────────────────────────────────────────────────────────
+
+[[capability]]
+id = "ocsp-checking"
+name = "OCSP checking of client certificates"
+status = "partial"
+default = "off"
+rfcs = [6960]
+code = ["src/ocsp/mod.rs:1", "src/auth/mtls.rs:322"]
+tests = ["tests/tls_client_auth.rs"]
+issues = [19]
+notes = """
+Runs on all client-certificate paths.  CRL is only an OCSP fallback, not an
+independent revocation source, and no revocation check runs by default — which
+is what #19 should be narrowed to.
+"""
+
+# ── Key protection ────────────────────────────────────────────────────────
+
+[[capability]]
+id = "hsm-pkcs11"
+name = "PKCS#11 HSM key protection"
+status = "working"
+default = "off"
+rfcs = []
+code = [
+    "crates/kipuka-hsm/src/capabilities.rs:1",
+    "crates/kipuka-hsm/src/lib.rs:1",
+]
+tests = ["tests/hsm_serverkeygen.rs", "tests/operations_regression.rs"]
+issues = [14]
+notes = """
+Generic PKCS#11; a vendor is a library-path mapping plus advisory notes.
+Mechanism support is probed from the token with C_GetMechanismList at startup
+and fails closed; the per-vendor tables are documentation, and drift against a
+real token is warned about.
+
+`[hsm].require_fips` checks the token's own CKO_VALIDATION claim: `attested`
+requires one at startup and records it without verifying it against CMVP,
+`per-operation` is accepted by config and refused at startup as unimplemented.
+No setting makes kipuka FIPS 140-3 validated — see capability `fips-140-3`.
+
+The PKCS#11 calls themselves are not exercised by CI, so what CI verifies is
+the gating logic.  #14's premise is wrong and should be corrected before it
+closes: PKCS#11 defines no FIPS flag, and cryptoki's TokenInfoFlags has none.
+"""
+
+[[capability]]
+id = "fips-140-3"
+name = "FIPS 140-3 validation"
+status = "out-of-scope"
+default = "n-a"
+rfcs = []
+code = ["src/config/hsm.rs:1"]
+tests = []
+notes = """
+kipuka is not a cryptographic module and cannot be FIPS 140-3 validated in any
+configuration.  Its own cryptography sits outside any token's boundary: ring
+via rustls, OpenSSL via native-ossl, the RFC 5649 key unwrap, serial
+generation.  A validated token protects the CA key and performs its
+signatures; it does not place kipuka inside its validation.
+
+Listed as a capability precisely because README and the compliance docs
+claimed "FIPS 140-3 via HSM", which reads to a buyer as the opposite.
+"""
+
+# ── Algorithm profiles ────────────────────────────────────────────────────
+
+[[capability]]
+id = "cnsa-1-0"
+name = "CNSA 1.0 Suite certificate profile"
+status = "working"
+default = "off"
+rfcs = [8603]
+code = ["src/ca/issue.rs:1"]
+tests = ["tests/cnsa_profile.rs"]
+issues = [20]
+notes = """
+#20 is closable.  `[est].cnsa_1_0` = off (default) / audit / enforce, applied
+at the issuance chokepoint so every signing path and CRMF inherit it: ECDSA
+P-384 or RSA at least 3072 bits with exponent 65537, request signed with
+SHA-384, CA hash_algorithm sha384.
+
+RSASSA-PSS passes on its OID alone — its parameters are not checked, marked
+[CHECK] in the code, because the SHA-384 pairing and 48-byte salt could not be
+confirmed against spec text from this environment.
+"""
+
+[[capability]]
+id = "cnsa-2-0"
+name = "CNSA 2.0 post-quantum certificate profile"
+status = "partial"
+default = "off"
+rfcs = []
+code = ["src/ca/issue.rs:1"]
+tests = ["tests/cnsa_profile.rs"]
+issues = [13]
+notes = """
+`[est].cnsa_2_0` admits ML-DSA-87 and ML-KEM-1024 only — Category 5, so
+ML-DSA-44/65 and ML-KEM-512/768 are refused, which is narrower than
+allowed_ml_dsa_levels.  CA hash must be sha384, sha512 or none.
+
+Partial because *rejection* is exercised end to end but *acceptance* is not:
+kipuka cannot sign with ML-DSA in software on this build, so there is no
+conforming request to enroll.  Acceptance is covered by unit tests over
+synthetic CSRs.  `enforce` needs an ML-DSA-capable token.
+
+Composite ML-DSA is refused, marked [CHECK]: whether CNSA 2.0 admits a
+composite pairing ML-DSA-87 with a classical algorithm could not be settled
+from available text, and refusing is the conservative reading.
+
+No RFC claimed: CNSA 2.0 is an NSA publication, not an RFC.
+"""
+
+[[capability]]
+id = "pqc-issuance"
+name = "ML-DSA / ML-KEM certificate issuance"
+status = "partial"
+default = "off"
+rfcs = [9688, 9882, 9936]
+code = ["src/ca/keygen.rs:1", "crates/kipuka-hsm/src/capabilities.rs:1"]
+tests = ["tests/est_pqc_flow.rs"]
+issues = [13]
+notes = """
+HSM-backed signing is no longer gated by a static table, so a token that
+offers CKM_ML_DSA_* is used.  Software signing is blocked at *build* time:
+synta gates its ML-DSA arms on cfg(ossl_mldsa), emitted when pkg-config finds
+OpenSSL 3.3.0 or later, while ML-DSA needs 3.5 — so on 3.3 and 3.4 the code
+compiles in and fails at runtime with a misleading "unsupported key type".
+That is worth reporting upstream to synta.
+
+#13's premise — "no PKCS#11 provider advertises the mechanisms" — was wrong:
+kipuka never asked.  Correct the premise before closing.
+
+Every test here is #[ignore]d for want of OpenSSL 3.5+, so this capability
+cites no running test and is not `working`.
+"""
+
+[[capability]]
+id = "rfc9688-cmc-validation"
+name = "ML-DSA digest pairing and ML-KEM wrap validation in CMC"
+status = "not-wired"
+default = "n-a"
+rfcs = [9688]
+code = []
+tests = []
+issues = [21]
+notes = """
+Deliberately deferred, not merely absent.  Which document covers what could
+not be established: synta attributes RFC 9688 to three HKDF OIDs, which
+contradicts describing it as ML-DSA digest pairing, and the IETF hosts are
+blocked from this environment.  A wrong digest-pairing table rejects valid
+production traffic, so this needs a human with spec access first.
+"""
+
+# ── Operations ────────────────────────────────────────────────────────────
+
+[[capability]]
+id = "multi-ca-ha"
+name = "Multi-CA high availability"
+status = "partial"
+default = "off"
+rfcs = []
+code = ["src/ha/mod.rs:1", "src/main.rs:351"]
+tests = ["tests/ha_failover.rs", "tests/multi_ca_ha.rs"]
+issues = [8]
+notes = """
+HaManager runs when `[ha].enabled`; failover strategies, the circuit breaker
+and the health loop are exercised.  A failed enrollment is rejected and never
+re-routed to another issuer: selecting an issuer is an authorization decision,
+so QueueAndRetry and its retry queue were deleted rather than wired.
+"""
+
+[[capability]]
+id = "audit-trail"
+name = "Tamper-evident audit trail"
+status = "working"
+default = "on"
+rfcs = []
+code = ["src/audit/mod.rs:1"]
+tests = ["tests/operations_regression.rs", "tests/star_flow.rs"]
+notes = """
+Every security-relevant event is recorded, with a hash chain linking rows so a
+deletion or an edit is detectable.  An optional keyed HMAC detects forgery by
+someone without the key.  `overflow_policy = halt` refuses operation
+admission when the trail cannot be written, which is the fail-closed behaviour
+NIAP FAU_STG.4 asks for.
+
+No file sink exists; the trail is in the database.  Claims elsewhere about an
+append-only file log and a database GRANT describe neither.
+"""
+
+[[capability]]
+id = "dogtag"
+name = "Dogtag PKI backend"
+status = "working"
+default = "off"
+rfcs = []
+code = ["crates/kipuka-dogtag/src/lib.rs:1"]
+tests = ["tests/dogtag_reenroll.rs"]
+
+[[capability]]
+id = "database-backends"
+name = "SQLite, PostgreSQL and MariaDB backends"
+status = "working"
+default = "on"
+rfcs = []
+code = ["src/db/schema.rs:1"]
+tests = ["tests/operations_regression.rs"]
+notes = """
+Via the sqlx Any driver.  CI exercises SQLite; the other two share the same
+migration path but are not covered by an automated run here.
+"""
+
+# ── Compliance frameworks ─────────────────────────────────────────────────
+
+[[capability]]
+id = "niap-ca-pp"
+name = "NIAP CA Protection Profile v2.0"
+status = "partial"
+default = "n-a"
+rfcs = []
+code = ["docs/compliance/niap-ca-pp.md:1"]
+tests = ["tests/operations_regression.rs"]
+tracked_by = "docs/compliance/niap-ca-pp.md"
+notes = """
+Tier 1 enrollment authorization, RBAC and lockout landed (pull request #26 —
+not "issues #3–#7", which are a dependency bump and three unrelated issues).
+Per-SFR status is in docs/compliance/niap-ca-pp.md.
+
+Certification is not established by source review or unit tests.  See
+capability `fips-140-3` for the shape of that distinction.
+"""
+
+[[capability]]
+id = "cab-forum-br"
+name = "CA/Browser Forum Baseline Requirements"
+status = "partial"
+default = "n-a"
+rfcs = []
+code = ["src/ca/issue.rs:1"]
+tests = ["tests/operations_regression.rs"]
+tracked_by = "docs/compliance/cab-forum.md"
+notes = """
+The validity schedule is implemented, currently in effect, and fail-closed per
+issuance rather than a startup warning: a request exceeding the maximum is
+refused with ValidityTooLong.  It tightens automatically as the SC-081v3
+schedule steps down, with no reconfiguration.  That is a real strength and was
+described as weaker than it is.
+
+Other BR requirements are unimplemented, and some were claimed falsely — there
+is no weak-key database check (Debian, ROCA) anywhere in the tree.  Target,
+not a compliance claim.
+"""

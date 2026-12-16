@@ -42,7 +42,7 @@ inspired by the [Akamu](https://codeberg.org/abbra/akamu) ACME server.
 ### CMP Protocol (RFC 4210)
 - **Certificate enrollment and revocation** via CMP messages
 - **General messages** for CA capability discovery
-- **MAC-based protection** with PBKDF2 key derivation (RFC 4210 S5.1.3.1)
+- **MAC-based protection** with iterated one-way-function key derivation (RFC 4210 S5.1.3.1)
 - **Signature-based protection** verification over header||body
 
 ### Cryptographic Operations
@@ -82,7 +82,6 @@ inspired by the [Akamu](https://codeberg.org/abbra/akamu) ACME server.
 - **OpenSSL DTLS transport**: UDP socket binding with client certificate extraction
 - **CoapDtlsServer**: full DTLS server with EST operation bridging
 - **Block-wise transfer** (RFC 7959): chunked payloads for constrained devices
-- **187 tests** including 69 CoAP/DTLS-specific tests
 
 ### Testing and Conformance
 - **Protocol smoke suites**: mix live endpoint checks with source inspection.
