@@ -38,6 +38,9 @@ ARG FEDORA_RELEASE=43
 FROM quay.io/fedora/fedora:${FEDORA_RELEASE}
 
 ARG DOGTAG_VERSION=11.9.0
+# Re-declared after FROM: an ARG from before it is in scope only for FROM
+# itself, so without this the diagnostics below print an empty release.
+ARG FEDORA_RELEASE
 
 # dogtag-pki pulls the CA; the KRA subsystem is a separate package.
 # 389-ds-base provides dscreate for the LDAP backend.  openssl is needed
@@ -49,13 +52,23 @@ RUN set -eu; \
     else \
         pki_pkgs="dogtag-pki dogtag-pki-kra"; \
     fi; \
-    dnf install -y --setopt=install_weak_deps=False \
+    if ! dnf install -y --setopt=install_weak_deps=False \
         389-ds-base \
         ${pki_pkgs} \
         openssl \
         curl \
         procps-ng \
-        hostname; \
+        hostname; then \
+        if [ -n "${DOGTAG_VERSION}" ]; then \
+            echo "ERROR: dogtag-pki ${DOGTAG_VERSION} is not in the Fedora ${FEDORA_RELEASE} repositories." >&2; \
+            echo "Versions this release does carry:" >&2; \
+            dnf -q list --showduplicates dogtag-pki 2>&1 | tail -20 >&2 || true; \
+            echo "Pin one of those with DOGTAG_VERSION=<version>, build with" >&2; \
+            echo "DOGTAG_VERSION= (empty) to take whatever the release provides," >&2; \
+            echo "or raise FEDORA_RELEASE to one that carries the version wanted." >&2; \
+        fi; \
+        exit 1; \
+    fi; \
     dnf clean all; \
     rm -rf /var/cache/dnf; \
     installed="$(rpm -q --qf '%{VERSION}' dogtag-pki)"; \
