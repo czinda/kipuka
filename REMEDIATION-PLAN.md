@@ -600,6 +600,68 @@ from the former: a 2-line gap.
 
 ### 6.7 Documentation and claim reconciliation (#22) — ~48 h
 
+#### DONE — commits `62a8ac6`, `30ac742`, `3654c15`, `2d3c1c7`, `b933ff9`
+
+W1–W6 landed earlier in the phase (issue map frozen in `docs/issues.json`,
+code citations fixed, `docs/capabilities.toml` plus its guard, README and
+CLAUDE.md rewritten against the register, dashboard corrected, RFC 8739
+citations stripped from 23 sites).
+
+**W7–W12 landed in `b933ff9`.** Both compliance documents were checked row by
+row against the tree rather than against the audit's description of it, which
+mattered: the audit's own predicted NIAP tally (24/7/2/1 over 34 SFRs) does
+not match the real table (24/4/1/1 over 30), and four of its CA/B Forum
+findings needed restating.
+
+Corrections ran in both directions. Overstated: CN-in-SAN, weak-key/ROCA
+screening, the ECDSA curve restriction (inverted — `min_ecdsa_curve` is a
+floor, so P-521 is accepted everywhere), SAN presence, Certificate
+Transparency, per-label subject-DN configuration, and audit retention.
+Understated: the validity ceiling (derived from today's date and clamped per
+request, not an operator duty), the audit hash chain (unconditional, not
+"planned"), and CRL issuance (generated and signed, not "planned").
+
+**Three findings this work surfaced that the audit did not have:**
+
+1. **CRLs are generated and then discarded.** `regenerate_crl`
+   (`src/main.rs:738`) builds and signs a real `CertificateList` per CA every
+   `crl_refresh_interval_secs`, audits it as `CrlGenerate`, and stores it in
+   `CaState.crl_cache` — which no code reads (`src/state.rs:288` is the only
+   other mention). No route serves it, no file is written. Meanwhile
+   `encode_cdp_extension` writes a CDP URL into every certificate. The work is
+   done and thrown away, and the audit record says a CRL was generated.
+2. **No weak-key screening of any kind.** No Debian weak-key list, no ROCA
+   test, no blocklist. The CA/B Forum document asserted both databases.
+3. **The HSM verification instructions could not run.** Three documented test
+   names and a cargo feature that do not exist; `cargo test` exits 0 on a
+   filter matching nothing, so two of the four commands read as a pass to
+   anyone checking their token against the document.
+
+**W15 (`star` → `autorenew` rename) deferred out of this phase.** It is a
+mechanical rename with no correctness content, and landing it in the same
+diff would bury the corrections above.
+
+**New guard** (`tests/capability_claims.rs`, 15 tests now): every `snake_case`
+identifier a compliance document quotes in backticks must exist in the tree.
+The missing-config-key defect occurred five times — `allowed_key_types`,
+`require_san`, `require_ct` twice, and `hmac_key`, that last one introduced
+*while correcting the other four*. Two things about it are worth recording
+because both were found by probing rather than by reading:
+
+- Comparison is on whole normalised tokens, not substrings. `require_san`
+  against the real `require_san_match` would pass a substring test, and the
+  two are different controls — one a certificate-profile rule, the other
+  enrollment authorization.
+- The guard excludes its own source file from the corpus it builds. Its doc
+  comment names the four dead identifiers as examples, which put all four into
+  `known` and left the guard blind to precisely the defects it was written to
+  catch. Reintroducing a false citation showed it passing.
+
+The convention that falls out: a document that *denies* an identifier writes
+it without backticks. Both compliance documents now do.
+
+
+
 Not a writing task. Five documents each hold their own copy of the capability status, so
 they drift independently; the fix is to make one of them normative and machine-check the
 rest against it.
