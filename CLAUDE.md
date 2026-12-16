@@ -111,30 +111,50 @@ described working code as absent.
 
 ### Not wired / partial today
 Authoritative list: **[docs/capabilities.md](docs/capabilities.md)**. Summarised here
-only so a reader of this file is not misled:
+only so a reader of this file is not misled. **Nine issues are open**, and these are
+all of them:
 
-- **Software** PQC issuance (#13) — HSM-backed is reachable now that mechanisms are
+- **Software PQC issuance** (#13) — HSM-backed is reachable now that mechanisms are
   probed from the token; software ML-DSA is blocked at build time by synta's OpenSSL
-  version gate.
+  version gate (synta opens the gate at 3.3, OpenSSL shipped ML-DSA at 3.5).
+- **CNSA 2.0 acceptance** (#13) — the rejection path is exercised end to end,
+  acceptance is not, because this build cannot sign with ML-DSA.
+- **`[hsm].require_fips = "per-operation"`** (#14) — accepted by config, refused at
+  startup. `attested` records the token's own `CKO_VALIDATION` claim without checking
+  it against CMVP. No setting makes kipuka FIPS 140-3 validated; that is a boundary
+  (➖ `fips-140-3`), not a gap.
+- **Revocation checking is off by default** (#19) — `[ocsp].enabled` defaults false
+  and `check_revocation` then returns Ok, so a default deployment accepts a revoked
+  client certificate on re-enroll. CRL checking is an OCSP fallback on one path.
 - **RFC 9688 CMC pairing validation** (#21) — deliberately deferred: which document
   covers what could not be established from this environment.
-- **CNSA 2.0 acceptance** — the rejection path is exercised end to end, acceptance is
-  not, because this build cannot sign with ML-DSA.
-- **EST-coaps handshake test** (#9, once narrowed) — DTLS works; nothing tests the
-  handshake.
+- **CRLs are generated and discarded** (#55) — `regenerate_crl` builds, signs and
+  audits a real CertificateList per CA, then stores it where nothing reads it. The
+  audit trail says a CRL was generated; no artifact reaches anyone.
+- **No weak-key screening** (#56) — no Debian list, no ROCA test, no blocklist. The
+  CA/B Forum document asserted both databases until 2026-12.
+- **CMP ASN.1 coverage for ir/cr/kur/rr** (#57) — `genm` is done; the other message
+  types are routed and protected but incompletely parsed.
+- **Audit chain verification is unreachable** (#58) — `verify_chain` is implemented
+  and unit-tested, and no endpoint or CLI subcommand invokes it, so an auditor cannot
+  verify the tamper-evidence.
+- **EST-coaps handshake test** (#9) — DTLS is implemented and mandatory, with no
+  plaintext datapath; nothing tests the handshake.
 
-Resolved since that audit, verified against this tree: server-side key generation (#17),
-CMS-EST routes (#10), `/fullcmc` route (#11), OTP authentication (#6), automatic-renewal
-runtime (#7), serverkeygen over CoAP (#18), HSM mechanism discovery (#13/#14 in part —
-PKCS#11 calls still unverified by CI), OCSP stapling (#12), CMP genm info types (#15 in
-part), CRMF on `/fullcmc` (#16), CNSA 1.0 profile validation (#20), CoAP audit
-durability (#23/#24).
+Closed since that audit, each verified against this tree rather than against the
+audit's description of it: server-side key generation (#17) and CMS-EST routes (#10),
+both of which described working code as absent; `/fullcmc` route (#11), OTP
+authentication (#6), automatic-renewal runtime (#7), multi-CA HA (#8), serverkeygen
+over CoAP (#18), OCSP stapling (#12), CMP genm info types (#15), CRMF on `/fullcmc`
+(#16), CNSA 1.0 profile validation (#20), CoAP audit durability (#23/#24), audit
+rotation (#49), CMP authorization (#50), FreeIPA config parse (#51).
 
-**Issue numbers**: the repository's issues are **#5–#24** (#5 and #22 closed) plus
-**#49–#51**. Anything outside that range is a pull request — GitHub numbers issues and
-pull requests from one sequence, so #3, #4, #25 and #26 look like issues and are not.
-`docs/issues.json` is the committed snapshot and `tests/capability_claims.rs` checks
-every cited number against it.
+**Issue numbers**: the repository's issues are **#5–#24**, **#49–#51** and
+**#55–#58**; all but the nine listed above are closed. Anything outside those ranges
+is a pull request — GitHub numbers issues and pull requests from one sequence, so #3,
+#4, #25 and #26 look like issues and are not. `docs/issues.json` is the committed
+snapshot and `tests/capability_claims.rs` checks every cited number against it, and
+fails when a qualified capability cites no *open* issue.
 
 ## Compliance
 

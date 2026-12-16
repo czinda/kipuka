@@ -169,13 +169,14 @@ default = "on"
 rfcs = [4210, 9810, 9480]
 code = ["src/routes/cmp.rs:1"]
 tests = ["tests/cmp_genm.rs"]
-issues = [15]
+issues = [57]
 notes = """
 Routes ir/cr/kur/rr/genm with signature and password-based MAC protection.
 genm answers id-it-caCerts and a minimal id-it-certReqTemplate (issuer only,
 no publicKey), and reports anything else in id-it-unsupportedOIDs rather than
 dropping it.  Request/response ASN.1 coverage within the other types is
-partial, which is what #15 should be narrowed to.
+partial; #15 covered only the empty GenRepContent defect and is closed, so the
+residual coverage gap is tracked as #57.
 
 The id-it-* constants are transcribed locally — synta generates none — and
 pinned against the registry by a test.
@@ -480,17 +481,21 @@ production traffic, so this needs a human with spec access first.
 [[capability]]
 id = "multi-ca-ha"
 name = "Multi-CA high availability"
-status = "partial"
+status = "working"
 default = "off"
 rfcs = []
 code = ["src/ha/mod.rs:1", "src/main.rs:351"]
 tests = ["tests/ha_failover.rs", "tests/multi_ca_ha.rs"]
-issues = [8]
 notes = """
 HaManager runs when `[ha].enabled`; failover strategies, the circuit breaker
 and the health loop are exercised.  A failed enrollment is rejected and never
 re-routed to another issuer: selecting an issuer is an authorization decision,
-so QueueAndRetry and its retry queue were deleted rather than wired.
+so QueueAndRetry and its retry queue were deleted rather than wired.  That is a
+boundary, not a gap.
+
+Promoted from partial once all three parts of #8 were resolved: the retry queue
+deleted, `[ha]` example configs shipped, and the HA-disabled /admin/health count
+fixed so it no longer reports CAs it never checked as healthy.
 """
 
 [[capability]]
@@ -503,10 +508,17 @@ code = ["src/audit/mod.rs:1"]
 tests = ["tests/operations_regression.rs", "tests/star_flow.rs"]
 notes = """
 Every security-relevant event is recorded, with a hash chain linking rows so a
-deletion or an edit is detectable.  An optional keyed HMAC detects forgery by
-someone without the key.  `overflow_policy = halt` refuses operation
-admission when the trail cannot be written, which is the fail-closed behaviour
-NIAP FAU_STG.4 asks for.
+deletion or an edit is detectable.  `[audit].signed = true` with an
+`integrity_key` upgrades the chain to HMAC-SHA256, which additionally detects
+forgery by someone who can recompute an unkeyed chain.
+
+`overflow_policy = halt` refuses operation admission when the trail cannot be
+written, which is the fail-closed behaviour NIAP FAU_STG.4 asks for — but the
+default is `drop_oldest`, which deletes the oldest rows to make room.  A
+deployment with a retention obligation must set `halt` explicitly.
+
+Writing the chain works; verifying it is a separate row below, and is not
+reachable in operation.
 
 No file sink exists; the trail is in the database.  Claims elsewhere about an
 append-only file log and a database GRANT describe neither.
@@ -573,4 +585,44 @@ described as weaker than it is.
 Other BR requirements are unimplemented, and some were claimed falsely — there
 is no weak-key database check (Debian, ROCA) anywhere in the tree.  Target,
 not a compliance claim.
+"""
+
+[[capability]]
+id = "audit-chain-verification"
+name = "Audit hash-chain verification"
+status = "not-wired"
+default = "n-a"
+rfcs = []
+code = ["src/audit/mod.rs:592"]
+tests = ["src/audit/mod.rs"]
+issues = [58]
+notes = """
+`verify_chain` is implemented and unit-tested, including keyed-HMAC cases, and
+is reached by nothing: no admin endpoint, no CLI subcommand, no startup check.
+An auditor asked to verify the trail has no supported way to do it.
+
+Writing the chain is a separate row and works.  Tamper-evidence that cannot be
+examined still deters nothing, which is why this is listed apart rather than
+folded into the audit-trail row's status.
+"""
+
+[[capability]]
+id = "crl-publication"
+name = "CRL generation and publication"
+status = "not-wired"
+default = "on"
+rfcs = [5280]
+code = ["src/main.rs:738"]
+tests = []
+issues = [55]
+notes = """
+`regenerate_crl` queries revoked certificates, builds a CertificateList with
+reason codes, signs it with the CA key, audits it as CrlGenerate, and stores it
+in `CaState.crl_cache` — which nothing reads.  No route serves it and no file is
+written.
+
+Two problems, not one: the CRL is unreachable while `encode_cdp_extension` puts
+a distribution point into every certificate, and the audit trail asserts a CRL
+was generated when no artifact reached anyone.  The task runs by default
+whenever a CA is configured.
 """

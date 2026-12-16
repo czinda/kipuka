@@ -17,9 +17,9 @@ This is the normative record of what kipuka does. `README.md`, `CLAUDE.md`, the 
 
 ## Summary
 
-- ✅ **19** — working
-- 🟡 **7** — partial
-- ⛔ **1** — not-wired
+- ✅ **20** — working
+- 🟡 **6** — partial
+- ⛔ **3** — not-wired
 - ➖ **3** — out-of-scope
 
 ## Capabilities
@@ -34,7 +34,7 @@ This is the normative record of what kipuka does. `README.md`, `CLAUDE.md`, the 
 | ✅ | /fullcmc — Full CMC enrollment | opt-in | RFC 7030, RFC 5272, RFC 6402, RFC 4211 | #16 | `est-fullcmc` |
 | ✅ | /renewal-info — renewal hints | on by default | — | — | `est-renewal-info` |
 | ✅ | CMS-wrapped EST endpoints at /cms/* | on by default | RFC 8295, RFC 5652 | #10 | `cms-est` |
-| 🟡 | CMP at /.well-known/cmp | on by default | RFC 4210, RFC 9810, RFC 9480 | #15 | `cmp` |
+| 🟡 | CMP at /.well-known/cmp | on by default | RFC 4210, RFC 9810, RFC 9480 | #57 | `cmp` |
 | ✅ | Automatic-renewal orders at /est/star | opt-in | — | #7 | `autorenew` |
 | ➖ | ACME STAR extension | — | RFC 8739 | — | `acme-star` |
 | ✅ | EST over CoAP | opt-in | RFC 7252, RFC 7959, RFC 9148, RFC 8710 | #9 | `coap` |
@@ -50,12 +50,14 @@ This is the normative record of what kipuka does. `README.md`, `CLAUDE.md`, the 
 | 🟡 | CNSA 2.0 post-quantum certificate profile | opt-in | — | #13 | `cnsa-2-0` |
 | 🟡 | ML-DSA / ML-KEM certificate issuance | opt-in | RFC 9688, RFC 9882, RFC 9936 | #13 | `pqc-issuance` |
 | ⛔ | ML-DSA digest pairing and ML-KEM wrap validation in CMC | — | RFC 9688 | #21 | `rfc9688-cmc-validation` |
-| 🟡 | Multi-CA high availability | opt-in | — | #8 | `multi-ca-ha` |
+| ✅ | Multi-CA high availability | opt-in | — | — | `multi-ca-ha` |
 | ✅ | Tamper-evident audit trail | on by default | — | — | `audit-trail` |
 | ✅ | Dogtag PKI backend | opt-in | — | — | `dogtag` |
 | ✅ | SQLite, PostgreSQL and MariaDB backends | on by default | — | — | `database-backends` |
 | 🟡 | NIAP CA Protection Profile v2.0 | — | — | — | `niap-ca-pp` |
 | 🟡 | CA/Browser Forum Baseline Requirements | — | — | — | `cab-forum-br` |
+| ⛔ | Audit hash-chain verification | — | — | #58 | `audit-chain-verification` |
+| ⛔ | CRL generation and publication | on by default | RFC 5280 | #55 | `crl-publication` |
 
 ## Notes
 
@@ -121,7 +123,8 @@ Routes ir/cr/kur/rr/genm with signature and password-based MAC protection.
 genm answers id-it-caCerts and a minimal id-it-certReqTemplate (issuer only,
 no publicKey), and reports anything else in id-it-unsupportedOIDs rather than
 dropping it.  Request/response ASN.1 coverage within the other types is
-partial, which is what #15 should be narrowed to.
+partial; #15 covered only the empty GenRepContent defect and is closed, so the
+residual coverage gap is tracked as #57.
 
 The id-it-* constants are transcribed locally — synta generates none — and
 pinned against the registry by a test.
@@ -321,12 +324,17 @@ contradicts describing it as ML-DSA digest pairing, and the IETF hosts are
 blocked from this environment.  A wrong digest-pairing table rejects valid
 production traffic, so this needs a human with spec access first.
 
-### 🟡 Multi-CA high availability — `multi-ca-ha`
+### ✅ Multi-CA high availability — `multi-ca-ha`
 
 HaManager runs when `[ha].enabled`; failover strategies, the circuit breaker
 and the health loop are exercised.  A failed enrollment is rejected and never
 re-routed to another issuer: selecting an issuer is an authorization decision,
-so QueueAndRetry and its retry queue were deleted rather than wired.
+so QueueAndRetry and its retry queue were deleted rather than wired.  That is a
+boundary, not a gap.
+
+Promoted from partial once all three parts of #8 were resolved: the retry queue
+deleted, `[ha]` example configs shipped, and the HA-disabled /admin/health count
+fixed so it no longer reports CAs it never checked as healthy.
 
 *Code:* `src/ha/mod.rs:1`, `src/main.rs:351`
 
@@ -335,10 +343,17 @@ so QueueAndRetry and its retry queue were deleted rather than wired.
 ### ✅ Tamper-evident audit trail — `audit-trail`
 
 Every security-relevant event is recorded, with a hash chain linking rows so a
-deletion or an edit is detectable.  An optional keyed HMAC detects forgery by
-someone without the key.  `overflow_policy = halt` refuses operation
-admission when the trail cannot be written, which is the fail-closed behaviour
-NIAP FAU_STG.4 asks for.
+deletion or an edit is detectable.  `[audit].signed = true` with an
+`integrity_key` upgrades the chain to HMAC-SHA256, which additionally detects
+forgery by someone who can recompute an unkeyed chain.
+
+`overflow_policy = halt` refuses operation admission when the trail cannot be
+written, which is the fail-closed behaviour NIAP FAU_STG.4 asks for — but the
+default is `drop_oldest`, which deletes the oldest rows to make room.  A
+deployment with a retention obligation must set `halt` explicitly.
+
+Writing the chain works; verifying it is a separate row below, and is not
+reachable in operation.
 
 No file sink exists; the trail is in the database.  Claims elsewhere about an
 append-only file log and a database GRANT describe neither.
@@ -388,4 +403,32 @@ not a compliance claim.
 *Tracked per requirement in:* `docs/compliance/cab-forum.md`
 
 *Tests:* `tests/operations_regression.rs`
+
+### ⛔ Audit hash-chain verification — `audit-chain-verification`
+
+`verify_chain` is implemented and unit-tested, including keyed-HMAC cases, and
+is reached by nothing: no admin endpoint, no CLI subcommand, no startup check.
+An auditor asked to verify the trail has no supported way to do it.
+
+Writing the chain is a separate row and works.  Tamper-evidence that cannot be
+examined still deters nothing, which is why this is listed apart rather than
+folded into the audit-trail row's status.
+
+*Code:* `src/audit/mod.rs:592`
+
+*Tests:* `src/audit/mod.rs`
+
+### ⛔ CRL generation and publication — `crl-publication`
+
+`regenerate_crl` queries revoked certificates, builds a CertificateList with
+reason codes, signs it with the CA key, audits it as CrlGenerate, and stores it
+in `CaState.crl_cache` — which nothing reads.  No route serves it and no file is
+written.
+
+Two problems, not one: the CRL is unreachable while `encode_cdp_extension` puts
+a distribution point into every certificate, and the audit trail asserts a CRL
+was generated when no artifact reached anyone.  The task runs by default
+whenever a CA is configured.
+
+*Code:* `src/main.rs:738`
 
