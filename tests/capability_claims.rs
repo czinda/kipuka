@@ -736,3 +736,92 @@ fn every_identifier_a_compliance_doc_quotes_exists_in_the_tree() {
         missing.join("\n  ")
     );
 }
+
+/// A qualified bullet in CLAUDE.md's Architecture section must cite an open issue.
+///
+/// This mirrors [`every_gap_cites_an_open_issue`], which guards the register, and
+/// exists because the register guard did not cover CLAUDE.md's prose — so while
+/// the register and the "Not wired / partial today" list were being corrected,
+/// the Architecture bullets a few lines above them went stale and ended up
+/// contradicting their own file. Four bullets were still marked 🟡 against issues
+/// that had just been closed (`/fullcmc` on #16, CMP on #15, multi-CA HA on #8),
+/// and the revocation bullet asserted that OCSP stapling was "built but not wired
+/// into TLS" on #12 after it had been wired.
+///
+/// A ✅ bullet may cite a closed issue freely: "the ⛔ claim (#10) was stale" is
+/// history worth keeping, and is the sort of note that stops a fixed finding from
+/// being refiled. Only 🟡 and ⛔ assert a *present* gap, so only those need
+/// something open behind them. The glyph is read from the start of the bullet,
+/// not from anywhere in its text, so prose about a ⛔ claim does not make a ✅
+/// bullet look qualified.
+#[test]
+fn every_qualified_claim_in_claude_md_cites_an_open_issue() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let body = std::fs::read_to_string(root.join("CLAUDE.md")).expect("CLAUDE.md is readable");
+
+    let start = body
+        .find("## Architecture")
+        .expect("CLAUDE.md still has an Architecture section");
+    let end = body[start..]
+        .find("### Not wired / partial today")
+        .map(|i| start + i)
+        .unwrap_or(body.len());
+    let architecture = &body[start..end];
+
+    let issues = issues();
+
+    let mut stale: Vec<String> = Vec::new();
+    for bullet in architecture.split("\n- ") {
+        let trimmed = bullet.trim_start();
+        if !(trimmed.starts_with('🟡') || trimmed.starts_with('⛔')) {
+            continue;
+        }
+
+        // Drop cross-repository citations (`czinda/synta#2`) before reading issue
+        // numbers: they are not issues of this repository and `docs/issues.json`
+        // knows nothing about them.
+        let local: String = bullet
+            .split("czinda/synta#")
+            .enumerate()
+            .map(|(i, piece)| {
+                if i == 0 {
+                    piece.to_string()
+                } else {
+                    piece
+                        .trim_start_matches(|c: char| c.is_ascii_digit())
+                        .to_string()
+                }
+            })
+            .collect();
+
+        let cited: Vec<u32> = local
+            .match_indices('#')
+            .filter_map(|(at, _)| {
+                let digits: String = local[at + 1..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit())
+                    .collect();
+                digits.parse().ok()
+            })
+            .collect();
+
+        let open = cited.iter().any(|n| {
+            issues
+                .iter()
+                .any(|issue| issue.number == *n && issue.state == "open")
+        });
+        if !open {
+            let label: String = bullet.chars().take(70).collect();
+            stale.push(format!("{label} — cites {cited:?}"));
+        }
+    }
+
+    assert!(
+        stale.is_empty(),
+        "these CLAUDE.md Architecture bullets claim a present gap (🟡 or ⛔) but cite \
+         no open issue in docs/issues.json. Either the gap was closed and the bullet \
+         should be promoted and reworded, or the residual gap needs an issue of its \
+         own to cite:\n  {}",
+        stale.join("\n  ")
+    );
+}

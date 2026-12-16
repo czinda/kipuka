@@ -54,9 +54,10 @@ described working code as absent.
   a KEM key cannot self-sign the request the local path rebuilds, so ML-KEM needs the
   KRA-backed path (`[dogtag].sskg_ml_kem_parameter_sets`). The earlier claim that this
   endpoint merely signed the client CSR was wrong (#17).
-- 🟡 /fullcmc — the route **is** registered (`routes/est.rs`, despite a stale "TODO:
-  re-enable" comment above it) and gated by `[est].fullcmc`, false by default; CRMF
-  requests remain unsupported (#16)
+- ✅ /fullcmc — the route is registered (`routes/est.rs`) and gated by `[est].fullcmc`,
+  false by default. Accepts PKCS#10 and CRMF (RFC 4211); #16 is closed. The stale
+  "TODO: re-enable" comment that sat above the live route — and caused #11 to be filed
+  against working code — has been removed.
 - ✅ CMS-EST endpoints (RFC 8295) /cms/* — the router nest is live at `routes/est.rs`;
   `/cms/serverkeygen` is exercised by `tests/serverkeygen_protocol_response.rs`. The ⛔
   claim (#10) was stale.
@@ -66,16 +67,29 @@ described working code as absent.
   an `id-it-unsupportedOIDs` entry (RFC 4210 §5.3.19.4) rather than dropping it; an empty
   GenMsgContent is answered with every supported type. The `id-it-*` constants are
   transcribed locally (synta generates none) and pinned by `id_it_oids_match_the_registry`.
-  Covered by `tests/cmp_genm.rs`. Request/response ASN.1 elsewhere remains partial (#15)
+  Covered by `tests/cmp_genm.rs`. Request/response ASN.1 for ir/cr/kur/rr remains
+  partial (#57; #15 covered only the empty GenRepContent and is closed). Enrollment now
+  runs `authorize_cert_template` (#50 closed).
 - ✅ Automatic-renewal orders — StarManager is constructed and restored at
   `main.rs:338` and the renewal task spawned at `:362`, when `[star].enabled`, which is
-  off by default. The 503 that #7 describes is what an operator gets with the feature
-  switched off, so #7 is closable. The renewal **model** is the one RFC 8739 specifies
+  off by default. The 503 that #7 described is what an operator gets with the feature
+  switched off; #7 is closed. The renewal **model** is the one RFC 8739 specifies
   for ACME, served over EST; that is not the ACME protocol and not RFC 8739 conformance
   (➖ `acme-star` in the register)
-- 🟡 synta-cmc: RFC 5272 CMC (PKIData/PKIResponse builders/parsers) — PKCS#10 only; see #16/#20/#21
+- 🟡 synta-cmc: RFC 5272 CMC (PKIData/PKIResponse builders/parsers) — PKCS#10 and CRMF;
+  RFC 9688 ML-DSA digest pairing is still unvalidated (#21). Note the crate lives only on
+  synta's unmerged `feature/synta-cmc` branch (#59), and two upstream defects are filed
+  against it (czinda/synta#2, #3)
 - ✅ CMS SignedData verification and EnvelopedData construction (RFC 5652)
-- 🟡 Multi-CA HA failover — HaManager **is** wired (main.rs:328-331) and runs when `[ha].enabled`; failover strategies, circuit breaker, and the health loop are exercised by `tests/ha_failover.rs`/`tests/multi_ca_ha.rs`. Residual gaps (#8): `QueueAndRetry` and its retry-queue machinery were unreachable and have been **deleted** — a failed enrollment is rejected, never re-routed to another issuer, because selecting one is an authorization decision; `[ha]` example configs are shipped (`kipuka.toml.example`, `contrib/local-dev/kipuka-ha.toml`); the HA-*disabled* `/admin/health` count that used to falsely report "healthy" is now fixed (merged: 7568d75, PR #31 / MR !6)
+- ✅ Multi-CA HA failover — HaManager is wired (main.rs:328-331) and runs when
+  `[ha].enabled`, off by default; failover strategies, circuit breaker and the health loop
+  are exercised by `tests/ha_failover.rs`/`tests/multi_ca_ha.rs`. All three parts of #8 are
+  resolved and it is closed: `QueueAndRetry` and its retry queue were unreachable and have
+  been **deleted** — a failed enrollment is rejected, never re-routed to another issuer,
+  because selecting one is an authorization decision, which is a boundary rather than a
+  gap; `[ha]` example configs ship (`kipuka.toml.example`, `contrib/local-dev/kipuka-ha.toml`);
+  and the HA-*disabled* `/admin/health` count that falsely reported "healthy" is fixed
+  (7568d75, pull request #31)
 - ✅ PKCS#11 HSM integration for CA key protection, and for subscriber keys when
   `[hsm].serverkeygen` is set (generic PKCS#11; vendors are library-path mappings).
   Mechanism support is **probed from the token** with `C_GetMechanismList` at startup
@@ -94,12 +108,21 @@ described working code as absent.
   The `OtpStore::placeholder()` that made this look unimplemented was never read and has
   been removed (#6). Note `kipuka-otp`'s `DbOtpStore`/`OtpGenerator`/`OtpValidator` are
   still unused by the server.
-- 🟡 Revocation/security: OCSP checking ✅; CRL fallback only on mTLS re-enroll path (#19); OCSP stapling built but not wired into TLS (#12); ✅ CSR self-signature/PoP **is** enforced at the `ca::issue::issue_certificate` chokepoint (RFC 7030 §4.2), so every direct-signing path inherits it; a failed PoP now returns 400 and is audited as enroll.reject (#9 core done; see tests/csr_pop.rs)
+- 🟡 Revocation/security: ✅ CSR self-signature/PoP **is** enforced at the
+  `ca::issue::issue_verified_request` chokepoint (RFC 7030 §4.2), so every direct-signing
+  path inherits it; a failed PoP returns 400 and is audited as enroll.reject (#5 closed;
+  see `tests/csr_pop.rs`). ✅ OCSP stapling is wired into the rustls handshake and primed
+  before the listener accepts (#12 closed). The open gaps are that **revocation checking
+  is off by default** — `[ocsp].enabled` defaults false and `check_revocation` then returns
+  Ok, so a default deployment accepts a revoked client certificate, and CRL checking is
+  only an OCSP fallback on the mTLS re-enroll path (#19) — and that CRLs are generated,
+  signed and audited, then stored where nothing reads them (#55). There is no weak-key or
+  ROCA screening at all (#56).
 - ✅ CoAP transport (RFC 7252/7959/9148): **DTLS is implemented and mandatory**, not
   absent. `CoapDtlsServer::bind` builds a `DtlsContext` with client-certificate
   verification and every datagram passes through `DtlsConnection::receive`; there is no
-  plaintext datapath to fall back to. #9 should be **narrowed** to what is genuinely
-  missing — no automated handshake test — not closed. ✅ serverkeygen over CoAP returns
+  plaintext datapath to fall back to. #9 has been **narrowed** to what is genuinely
+  missing — no automated handshake test — rather than closed. ✅ serverkeygen over CoAP returns
   the key and certificate in an RFC 8710 `multipart/core` container; the part ordering
   has not been re-checked against RFC 9148 (the IETF hosts are blocked from the build
   environment) and is pinned by `tests/coap_serverkeygen.rs`. A Dogtag-backed label is
