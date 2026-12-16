@@ -85,7 +85,10 @@ SERVER_PID=""
 # replaces it with a foreground instance.
 start_server_bg() {
     log "Starting ${PKI_INSTANCE} in the background for the KRA install"
-    pki-server run -i "${PKI_INSTANCE}" &
+    # `pki-server run` takes the instance as a positional argument; -i is
+    # rejected ("run: error: unrecognized arguments: -i").  Other
+    # subcommands, such as cert-export, do take -i.
+    pki-server run "${PKI_INSTANCE}" &
     SERVER_PID=$!
 
     local status_url="https://localhost:${HTTPS_PORT}/ca/admin/ca/getStatus"
@@ -109,8 +112,26 @@ start_server_bg() {
 stop_server_bg() {
     [ -n "${SERVER_PID}" ] || return 0
     log "Stopping the background instance"
+
+    # `pki-server run` is a Python wrapper that waits on a Java child it
+    # starts through `runuser -u pkiuser`.  Signalling only the wrapper
+    # leaves Tomcat holding 8443, and step 5's foreground instance then
+    # cannot bind, so take the child down as well and wait for the port.
+    local catalina="catalina.base=/var/lib/pki/${PKI_INSTANCE}"
     kill "${SERVER_PID}" 2>/dev/null || true
     wait "${SERVER_PID}" 2>/dev/null || true
+    pkill -f "${catalina}" 2>/dev/null || true
+
+    for _ in $(seq 1 30); do
+        pgrep -f "${catalina}" >/dev/null 2>&1 || break
+        sleep 1
+    done
+    if pgrep -f "${catalina}" >/dev/null 2>&1; then
+        log "Tomcat did not exit; sending SIGKILL"
+        pkill -9 -f "${catalina}" 2>/dev/null || true
+        sleep 2
+    fi
+
     SERVER_PID=""
 }
 
@@ -120,7 +141,7 @@ mkdir -p "${SHARED_DIR}"
 # image unless --build is passed, so a fix to this file can sit in the
 # repository while the container keeps running the previous copy; that
 # is invisible in the log without a marker like this one.
-log "entrypoint $(sha256sum "$0" 2>/dev/null | cut -c1-12), pki $(pkispawn --version 2>/dev/null | head -1)"
+log "entrypoint $(sha256sum "$0" 2>/dev/null | cut -c1-12), dogtag-pki $(rpm -q --qf '%{VERSION}-%{RELEASE}' dogtag-pki 2>/dev/null || echo unknown)"
 
 # ── 1. Directory server ────────────────────────────────────────────────
 # The CA and KRA use separate suffixes under one instance, matching
@@ -362,4 +383,4 @@ touch "${SHARED_DIR}/.ready"
 # is what makes `podman stop` shut the CA down cleanly.
 stop_server_bg
 log "Starting ${PKI_INSTANCE} in the foreground (port ${HTTPS_PORT})"
-exec pki-server run -i "${PKI_INSTANCE}"
+exec pki-server run "${PKI_INSTANCE}"
