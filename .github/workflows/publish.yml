@@ -1,13 +1,12 @@
 # Multi-architecture container publication to quay.io/czinda/kipuka.
 #
-# Why here and not GitLab: .gitlab/ci/container.yml's container-publish needs a
-# runner tagged `shell` with Podman, which docs/ci-gitlab.md records as never
-# having existed ("publication remains blocked until an administrator provides a
-# working shell runner"). Every image on quay was therefore pushed by hand, which
-# is how :latest-arm64 came to be an image that no commit in this repository
-# could produce. This repository is public, so GitHub provides native arm64
-# runners at no cost: each architecture builds on its own machine, with no
-# emulation and no cross-compilation.
+# This is the only publisher. The GitLab pipeline under .gitlab/ is retired and
+# its container-publish job never ran: it needed a runner tagged `shell` with
+# Podman that was never provided (docs/ci-gitlab.md). Every image on quay was
+# therefore pushed by hand, which is how :latest-arm64 came to be an image that
+# no commit in this repository could produce. This repository is public, so
+# GitHub provides native arm64 runners at no cost: each architecture builds on
+# its own machine, with no emulation and no cross-compilation.
 #
 # Enabling this: add repository secrets QUAY_USERNAME and QUAY_PASSWORD (a quay
 # robot account with write access to czinda/kipuka). Until QUAY_USERNAME is set

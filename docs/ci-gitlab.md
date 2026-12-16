@@ -1,4 +1,10 @@
-# GitLab pipeline
+# GitLab pipeline (retired)
+
+> The GitLab instance this pipeline targeted is gone. It is kept for the record
+> of what was verified and why. Continuous integration is
+> `.github/workflows/ci.yml`; container publication to `quay.io/czinda/kipuka`
+> is `.github/workflows/publish.yml`. Nothing below runs.
+
 
 Every branch, merge request, tag, and scheduled branch pipeline runs the same
 Rust verification jobs. Push pipelines are suppressed when an open merge request

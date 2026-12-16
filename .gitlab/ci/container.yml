@@ -40,18 +40,15 @@ container-verify:
 
 # Publication still requires a dedicated Podman shell runner and all prior stages.
 #
-# This job has never run: docs/ci-gitlab.md records that no runner tagged
-# `shell` with Podman has been provided. Multi-architecture publication now
-# lives in .github/workflows/publish.yml, which builds amd64 and arm64 on
-# native GitHub runners and pushes a manifest.
+# RETIRED. This job never ran — docs/ci-gitlab.md records that no runner
+# tagged `shell` with Podman was ever provided — and the GitLab instance it
+# targeted is gone. Publication is .github/workflows/publish.yml, which builds
+# amd64 and arm64 on native GitHub runners and pushes a manifest to quay.io.
 #
-# Keep the QUAY_USERNAME / QUAY_PASSWORD credentials in exactly ONE of the
-# two. This job builds on a single x86_64 runner and pushes a single-platform
-# image to :latest; if it ever runs while GitHub also publishes, whichever
-# pipeline finishes last wins, and a win here replaces the multi-architecture
-# manifest with an amd64-only image. Before enabling a shell runner, either
-# remove the quay credentials from GitHub or narrow this job to tags that the
-# manifest does not own.
+# Do not re-enable this job alongside that workflow: it builds on a single
+# x86_64 runner and pushes a single-platform image to :latest, so whichever
+# finished last would win, and a win here would replace the multi-architecture
+# manifest with an amd64-only image.
 container-publish:
   stage: deploy
   tags: [shell]

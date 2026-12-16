@@ -90,8 +90,14 @@ described working code as absent.
   built image). Until the first publication, build from `Containerfile` via
   `compose.dev.yaml` rather than pulling. Keep the quay credentials in exactly one
   CI system: a single-platform push to `:latest` would replace the manifest.
-- API docs: kipuka.dev (GitLab Pages, cargo doc)
-- CI/CD: GitLab CI (see `.gitlab-ci.yml`)
+- API docs: kipuka.dev (`cargo doc`). Was published by the retired GitLab pipeline's
+  `pages` job; where the site is served from now is unconfirmed — verify before
+  citing it as current.
+- CI/CD: GitHub Actions — `.github/workflows/ci.yml` (fmt, clippy, test, doc, audit,
+  deny, container build + smoke test on amd64 and arm64) and
+  `.github/workflows/publish.yml` (multi-arch publication to quay.io). The GitLab
+  pipeline under `.gitlab/` is **retired** — that instance is gone; its
+  `container-publish` job never ran. Do not cite `.gitlab-ci.yml` as live CI.
 
 ### Not wired / partial today (see tracking issues #5–#22)
 These are advertised elsewhere but do **not** serve traffic in the current build:
