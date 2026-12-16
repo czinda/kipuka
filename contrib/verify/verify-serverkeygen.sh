@@ -18,6 +18,13 @@
 # ═══════════════════════════════════════════════════════════════════════
 
 set -uo pipefail
+
+# [est].serverkeygen is false by default, so the sqlite profile cannot
+# serve this endpoint; name the profile that can in the start hint.
+# Set before sourcing: common.sh applies its own default to an unset
+# VERIFY_PROFILE, so assigning after it would always lose to "sqlite".
+VERIFY_PROFILE="${VERIFY_PROFILE:-sskg}"
+
 source "$(dirname "$0")/common.sh"
 
 BOUNDARY="estServerKeyGenBoundary"
