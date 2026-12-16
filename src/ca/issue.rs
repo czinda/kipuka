@@ -1791,7 +1791,7 @@ pub(crate) async fn persist_certificate_on<'e, E: sqlx::Executor<'e, Database = 
 ///
 /// ML-KEM keys are a special case: ML-KEM is a key-encapsulation mechanism and
 /// cannot produce a signature, so a FIPS 203 CSR carries proof-of-possession as
-/// a *separate* ML-DSA signature (see RFC 9688 and issue #9/#17/#25) rather than
+/// a *separate* ML-DSA signature (see RFC 9688 and issue #21) rather than
 /// a self-signature. That mechanism is not implemented here, so we **fail
 /// closed** — rejecting the CSR — rather than skipping PoP and issuing blindly.
 fn verify_csr_pop(csr_der: &[u8]) -> Result<(), IssuanceError> {

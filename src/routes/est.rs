@@ -42,8 +42,8 @@ pub fn est_router() -> Router<Arc<AppState>> {
             "/simplereenroll",
             post(simplereenroll::post_simplereenroll),
         )
-        // RFC 7030 §4.3: Full CMC (requires fullcmc feature)
-        // TODO: re-enable after synta-cmc API migration
+        // RFC 7030 §4.3: Full CMC.  Gated by `[est].fullcmc`, false by
+        // default; accepts PKCS#10 and CRMF body parts.
         .route("/fullcmc", post(fullcmc::post_fullcmc))
         // RFC 7030 §4.4: Server-Side Key Generation
         .route(

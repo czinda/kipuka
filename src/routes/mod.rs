@@ -101,9 +101,12 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .nest("/.well-known/est", est_routes)
         .nest("/.well-known/est", labeled_est_routes)
         .nest("/admin", admin_routes)
-        // CMS-wrapped EST routes (RFC 8295) — disabled pending synta-cmc API update
+        // CMS-wrapped EST routes (RFC 8295) are nested inside `est_router`
+        // at `/cms`, not here.  A comment claiming they were disabled
+        // outlived the code by long enough to have an issue filed against
+        // it (#10).
 
-        // STAR certificate routes (RFC 8739).
+        // Custom EST automatic-renewal orders.
         .nest("/.well-known/est/star", star::star_router())
         // Renewal info (draft-ietf-lamps-est-renewal-info).
         // Intentionally label-independent: the cert_id (AKI + serial) uniquely

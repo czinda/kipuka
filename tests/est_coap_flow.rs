@@ -1,4 +1,4 @@
-//! CoAP/DTLS EST transport tests (RFC 9483).
+//! CoAP/DTLS EST transport tests (RFC 9148).
 //!
 //! These tests validate EST-over-CoAP functionality:
 //! - CoAP GET /cacerts
@@ -28,7 +28,7 @@ use common::TestServer;
 
 /// CoAP GET /.well-known/est/crts returns the CA certificate chain.
 ///
-/// RFC 9483 S4.1: The CoAP path for cacerts is `/est/crts` (abbreviated).
+/// RFC 9148: The CoAP path for cacerts is `/est/crts` (abbreviated).
 /// The response uses CBOR content format with application/pkix-cert.
 #[tokio::test]
 #[ignore = "unwritten stub (todo!); CoAP /est/crts is served — see tests/coap_serverkeygen.rs"]
@@ -44,7 +44,7 @@ async fn coap_get_cacerts() {
     //   Content-Format: application/pkix-cert
     //   Body: DER-encoded certificate(s)
     //
-    // NOTE: CoAP uses abbreviated paths per RFC 9483 S2.1:
+    // NOTE: CoAP uses abbreviated paths per RFC 9148:
     //   /est/crts    → /cacerts
     //   /est/sen     → /simpleenroll
     //   /est/sren    → /simplereenroll
@@ -59,7 +59,7 @@ async fn coap_get_cacerts() {
 
 /// CoAP POST /est/sen enrolls a certificate via CoAP transport.
 ///
-/// RFC 9483 S4.2: simpleenroll over CoAP uses POST with a PKCS#10 payload.
+/// RFC 9148: simpleenroll over CoAP uses POST with a PKCS#10 payload.
 /// DTLS provides the transport-layer security (instead of TLS).
 #[tokio::test]
 #[ignore = "unwritten stub (todo!); CoAP enrollment works — see tests/est_coap_authz.rs"]
@@ -139,7 +139,7 @@ async fn coap_dtls_session_reuse() {
 
 /// CoAP error responses use correct CoAP status codes.
 ///
-/// RFC 9483 maps HTTP status codes to CoAP response codes:
+/// RFC 9148 maps HTTP status codes to CoAP response codes:
 /// - 401 → 4.01 Unauthorized
 /// - 400 → 4.00 Bad Request
 /// - 404 → 4.04 Not Found

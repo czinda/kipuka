@@ -1,4 +1,4 @@
-//! EST-over-CoAP bridge (RFC 9483).
+//! EST-over-CoAP bridge (RFC 9148).
 //!
 //! This module implements the [`kipuka_coap::EstHandler`] trait, bridging
 //! parsed CoAP EST requests to the shared EST enrollment logic.  It lives
@@ -255,7 +255,7 @@ fn resolve_label(state: &Arc<AppState>, label: Option<&str>) -> Result<LabelExtr
 
 /// Handle GET /cacerts — return the CA certificate chain as PKCS#7 certs-only.
 ///
-/// RFC 9483 §5.1: The response Content-Format is 281
+/// RFC 9148 §10.1: The response Content-Format is 281
 /// (`application/pkcs7-mime; smime-type=certs-only`).
 ///
 /// Unlike the HTTP handler, the CoAP response is raw DER (not base64).
@@ -285,7 +285,7 @@ fn handle_cacerts(label: Option<&str>, state: &Arc<AppState>) -> Result<EstRespo
 
 /// Handle POST /simpleenroll — issue a certificate from a PKCS#10 CSR.
 ///
-/// RFC 9483 §5.3: The request Content-Format is 285 (`application/pkcs10`),
+/// RFC 9148 §10.1: The request Content-Format is 285 (`application/pkcs10`),
 /// carrying the DER-encoded CSR directly (no base64 wrapping).
 ///
 /// Uses the synchronous key resolution path
@@ -594,7 +594,7 @@ fn handle_serverkeygen(
 
 /// Handle POST /simplereenroll — re-enroll using existing DTLS client certificate.
 ///
-/// RFC 9483 §5.3: For re-enrollment, the client authenticates using its
+/// RFC 9148: For re-enrollment, the client authenticates using its
 /// existing certificate via DTLS client auth, and submits a new CSR.
 fn handle_simplereenroll(
     csr_der: &[u8],
@@ -624,7 +624,7 @@ fn handle_simplereenroll(
 
 /// Handle GET /csrattrs — return CSR attributes the server expects.
 ///
-/// RFC 9483 §5.1: The response Content-Format is 287
+/// RFC 9148 §10.1: The response Content-Format is 287
 /// (`application/csrattrs`).
 fn handle_csrattrs(label: Option<&str>, state: &Arc<AppState>) -> Result<EstResponse, CoapError> {
     // Resolve the label so per-label CSR attributes and the RFC 9908 template

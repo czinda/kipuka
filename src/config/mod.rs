@@ -120,7 +120,7 @@ pub struct Config {
     #[serde(default)]
     pub auth_lockout: LockoutConfig,
 
-    /// CoAP transport configuration (RFC 9483).  Absent → CoAP disabled.
+    /// CoAP transport configuration (RFC 9148).  Absent → CoAP disabled.
     #[serde(default)]
     pub coap: Option<CoapConfig>,
 
@@ -561,7 +561,7 @@ ca_id = "nonexistent"
         assert!(cfg.est.csrattrs);
     }
 
-    /// The shipped Multi-CA HA example (issue #12) must stay parseable and
+    /// The shipped Multi-CA HA example (issue #8) must stay parseable and
     /// semantically valid so operators can copy it verbatim. Every config
     /// table uses `deny_unknown_fields`, so a renamed or misspelled key here
     /// fails this test. We parse and drive the HA semantic validator directly

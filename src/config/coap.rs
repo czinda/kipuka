@@ -1,4 +1,4 @@
-//! CoAP transport configuration (RFC 9483).
+//! CoAP transport configuration (RFC 9148).
 //!
 //! The `[coap]` section enables EST over CoAP with DTLS for
 //! constrained device enrollment.  When enabled, the server

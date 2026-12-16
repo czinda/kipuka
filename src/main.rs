@@ -375,7 +375,7 @@ async fn run() -> Result<(), String> {
         None
     };
 
-    // ── CoAP/DTLS server (RFC 9483) ─────────────────────────────────────────
+    // ── CoAP/DTLS server (RFC 9148) ─────────────────────────────────────────
     if let Some(ref coap_cfg) = config.coap
         && coap_cfg.enabled
     {
@@ -410,7 +410,7 @@ async fn run() -> Result<(), String> {
         let session_timeout = std::time::Duration::from_secs(coap_cfg.session_timeout_secs);
 
         tokio::spawn(async move {
-            tracing::info!(listen = %listen_addr, "starting CoAP/DTLS server (RFC 9483)");
+            tracing::info!(listen = %listen_addr, "starting CoAP/DTLS server (RFC 9148)");
             match kipuka_coap::CoapDtlsServer::bind(
                 &listen_addr,
                 &cert_pem,

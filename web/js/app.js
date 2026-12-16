@@ -731,16 +731,23 @@ const Pages = {
 
     // ── EST Endpoints Page ─────────────────────────────────────────
     est() {
+        // Keep in step with the router in src/routes/mod.rs and
+        // src/routes/est.rs.  This table told operators for several
+        // releases that serverkeygen, fullcmc, /cms/* and /cmp were
+        // "Not implemented" while all four were registered and serving,
+        // and it named /cmp under /est when the route is /.well-known/cmp.
+        // "Opt-in" means registered but gated off by default in [est].
         const endpoints = [
-            { path: '/.well-known/est/cacerts',        method: 'GET',  status: 'Implemented',     color: 'green',  testable: true },
-            { path: '/.well-known/est/simpleenroll',   method: 'POST', status: 'Implemented',     color: 'green',  testable: false },
-            { path: '/.well-known/est/simplereenroll', method: 'POST', status: 'Implemented',     color: 'green',  testable: false },
-            { path: '/.well-known/est/csrattrs',       method: 'GET',  status: 'Implemented',     color: 'green',  testable: false },
-            { path: '/.well-known/est/serverkeygen',   method: 'POST', status: 'Not implemented', color: 'grey',   testable: false },
-            { path: '/.well-known/est/fullcmc',        method: 'POST', status: 'Not implemented', color: 'grey',   testable: false },
-            { path: '/.well-known/est/cms/*',          method: 'POST', status: 'Not implemented', color: 'grey',   testable: false },
-            { path: '/.well-known/est/cmp',            method: 'POST', status: 'Not implemented', color: 'grey',   testable: false },
-            { path: '/.well-known/est/star',           method: 'POST', status: 'Partial',         color: 'yellow', testable: false },
+            { path: '/.well-known/est/cacerts',        method: 'GET',  status: 'Implemented', color: 'green',  testable: true },
+            { path: '/.well-known/est/simpleenroll',   method: 'POST', status: 'Implemented', color: 'green',  testable: false },
+            { path: '/.well-known/est/simplereenroll', method: 'POST', status: 'Implemented', color: 'green',  testable: false },
+            { path: '/.well-known/est/csrattrs',       method: 'GET',  status: 'Implemented', color: 'green',  testable: false },
+            { path: '/.well-known/est/serverkeygen',   method: 'POST', status: 'Opt-in',      color: 'blue',   testable: false },
+            { path: '/.well-known/est/fullcmc',        method: 'POST', status: 'Opt-in',      color: 'blue',   testable: false },
+            { path: '/.well-known/est/cms/*',          method: 'POST', status: 'Implemented', color: 'green',  testable: false },
+            { path: '/.well-known/est/renewal-info/{cert_id}', method: 'GET', status: 'Implemented', color: 'green', testable: false },
+            { path: '/.well-known/est/star',           method: 'POST', status: 'Opt-in',      color: 'blue',   testable: false },
+            { path: '/.well-known/cmp',                method: 'POST', status: 'Partial',     color: 'yellow', testable: false },
         ];
 
         const rows = endpoints.map(ep => `
