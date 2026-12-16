@@ -57,7 +57,9 @@ async fn star_http_issuance_renewal_restart_and_owner_cancellation() {
         )
         .bind(hex::encode(Sha256::digest(b"synthetic-token")))
         .bind(identity)
-        .bind((chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339())
+        .bind(kipuka::timestamp::rfc3339(
+            time::OffsetDateTime::now_utc() + time::Duration::hours(1),
+        ))
         .execute(&db)
         .await
         .unwrap();
@@ -127,7 +129,7 @@ async fn star_http_issuance_renewal_restart_and_owner_cancellation() {
     assert_eq!(restored.get_order(&id).unwrap().current_renewals, 1);
     // Make renewal due in durable storage, then run the same worker startup uses.
     sqlx::query("UPDATE star_certificates SET not_after = ? WHERE star_order_id = ?")
-        .bind(chrono::Utc::now().to_rfc3339())
+        .bind(kipuka::timestamp::rfc3339(time::OffsetDateTime::now_utc()))
         .bind(&id)
         .execute(&db)
         .await
@@ -167,7 +169,7 @@ async fn star_http_issuance_renewal_restart_and_owner_cancellation() {
     // Admission consumes the final available audit row: the worker must not
     // publish, persist inventory, or advance the order without its issue record.
     sqlx::query("UPDATE star_certificates SET not_after = ? WHERE star_order_id = ?")
-        .bind(chrono::Utc::now().to_rfc3339())
+        .bind(kipuka::timestamp::rfc3339(time::OffsetDateTime::now_utc()))
         .bind(&id)
         .execute(&db)
         .await

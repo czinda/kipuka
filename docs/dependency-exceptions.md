@@ -1,6 +1,14 @@
-# Dependency review — 2026-12-15
+# Dependency review — 2026-12-16
 
-Synta is pinned to commit `1fbba09dd92fdd37ac87426c0cac202c36bd55fe`.
+Kipuka pins all seven Synta crates to [Fedora Forge v0.5.2](https://forge.fedoraproject.org/freeipa/synta/src/commit/0a1d4bcc380bb0ed4b075b58796ecf61664c3967)
+(`0a1d4bcc380bb0ed4b075b58796ecf61664c3967`). This includes the upstream CMC
+implementation. The only allowed Git repository is Fedora Forge freeipa/synta.
+Keep the same full revision on the five direct dependencies and verify the
+two generated-code dependencies in Cargo.lock after updates.
+
+Synta and Kipuka share native-ossl 0.4.0. Cargo permits one native-ossl-sys
+provider for libssl. The Synta Python bindings and SQLite benchmarks are
+outside Kipuka's dependency graph. Kipuka uses libsqlite3-sys through SQLx.
 
 ## Scoped exceptions: none
 
@@ -37,12 +45,16 @@ workspace does not enable; it is resolved here because `cargo audit` reads
 The yanked `serde` 1.0.229 (with `serde_core`/`serde_derive`), `spin` 0.9.8 and
 `pin-project-lite` 0.2.17 were moved to their current releases in the same pass.
 
-## Remaining informational findings
+## Removed unmaintained dependencies
 
-`chrono` 0.4.45 (RUSTSEC-2026-0543) and `rustls-pemfile` 2.2.0
-(RUSTSEC-2025-0134) are unmaintained. These stay visible in the audit output and
-do not fail the job. Neither is proof of a remotely exploitable CA key issue;
-migrating off them needs separate compatibility verification.
+- [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543.html)
+  covered `chrono` 0.4.45. Kipuka now uses `time` 0.3.55 and SQLx's `time`
+  feature. OTP and STAR still read the existing RFC 3339 database records.
+- [RUSTSEC-2025-0134](https://rustsec.org/advisories/RUSTSEC-2025-0134.html)
+  covered `rustls-pemfile` 2.2.0. Kipuka reads certificates and private keys
+  with `PemObject` from `rustls-pki-types` 1.14.1 via the rustls re-export.
+
+Both packages left the lockfile. Neither advisory requires an exception.
 
 ## Pinning note: `foreign-types`
 

@@ -120,10 +120,10 @@ async fn audit_storage_failure_and_security_alarm_halt_admission() {
 #[tokio::test]
 async fn star_restores_only_committed_progress_and_certificate() {
     let (pool, _) = database().await;
-    let end = (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339();
+    let end = kipuka::timestamp::rfc3339(time::OffsetDateTime::now_utc() + time::Duration::days(1));
     sqlx::query("INSERT INTO star_orders (id, subject_dn, key_type, profile, renewal_interval_secs, lifetime_end, max_renewals, current_renewals, ca_id, csr_der) VALUES ('order-1', 'CN=example.test', 'ec:P-256', '{}', 3600, ?, 24, 1, 'ca-1', ?)")
         .bind(&end).bind(vec![1u8]).execute(&pool).await.unwrap();
-    let now = chrono::Utc::now().to_rfc3339();
+    let now = kipuka::timestamp::rfc3339(time::OffsetDateTime::now_utc());
     sqlx::query("INSERT INTO star_certificates (star_order_id, serial_number, certificate_der, not_before, not_after, renewal_number) VALUES ('order-1', '1234', ?, ?, ?, 1)")
         .bind(vec![2u8]).bind(&now).bind(&end).execute(&pool).await.unwrap();
     let manager = kipuka::star::StarManager::new(kipuka::config::StarConfig::default());
@@ -151,7 +151,9 @@ async fn star_restores_only_committed_progress_and_certificate() {
         .await
         .unwrap();
     sqlx::query("UPDATE star_certificates SET not_after = ? WHERE star_order_id = 'order-1'")
-        .bind((chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339())
+        .bind(kipuka::timestamp::rfc3339(
+            time::OffsetDateTime::now_utc() + time::Duration::hours(1),
+        ))
         .execute(&pool)
         .await
         .unwrap();

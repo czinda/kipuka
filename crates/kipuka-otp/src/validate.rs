@@ -3,7 +3,7 @@
 //! Implements RHELBU-3536 R8 (timing-safe comparison) and R9/R10
 //! (single-use / multi-use with expiration).
 
-use chrono::Utc;
+use time::OffsetDateTime;
 use tracing::{debug, warn};
 
 use crate::generate::OtpGenerator;
@@ -72,11 +72,11 @@ impl<S: OtpStore> OtpValidator<S> {
         }
 
         // Check expiration.
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         if now > record.expires_at {
             debug!(id = %record.id, expired_at = %record.expires_at, "OTP has expired");
             return Err(OtpError::Expired {
-                expired_at: record.expires_at.to_rfc3339(),
+                expired_at: crate::timestamp::database(record.expires_at),
             });
         }
 

@@ -5,14 +5,12 @@ mod pki;
 
 fn response(id: &CertId, cert: &[u8], key: &[u8], stale: bool) -> Vec<u8> {
     let cert = synta_certificate::Certificate::from_der(cert).unwrap();
-    let now = chrono::Utc::now();
-    let updated = (now - chrono::Duration::minutes(if stale { 120 } else { 1 }))
-        .format("%Y%m%d%H%M%SZ")
-        .to_string();
-    let expires = (now + chrono::Duration::minutes(if stale { -60 } else { 30 }))
-        .format("%Y%m%d%H%M%SZ")
-        .to_string();
-    let produced = now.format("%Y%m%d%H%M%SZ").to_string();
+    let now = time::OffsetDateTime::now_utc();
+    let updated =
+        crate::timestamp::generalized(now - time::Duration::minutes(if stale { 120 } else { 1 }));
+    let expires =
+        crate::timestamp::generalized(now + time::Duration::minutes(if stale { -60 } else { 30 }));
+    let produced = crate::timestamp::generalized(now);
     let alg = sha256_algorithm_identifier_der();
     let tbs = synta_certificate::OCSPResponseBuilder::new()
         .responder_name(cert.tbs_certificate.subject.as_bytes())

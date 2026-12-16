@@ -227,8 +227,8 @@ pub async fn post_simpleenroll(
             .map(|c| c.tbs_certificate.subject.0.to_vec())
             .unwrap_or_default(),
     );
-    let not_before_str = result.not_before.format("%Y-%m-%dT%H:%M:%SZ").to_string();
-    let not_after_str = result.not_after.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let not_before_str = crate::timestamp::seconds(result.not_before);
+    let not_after_str = crate::timestamp::seconds(result.not_after);
 
     if let Err(e) = sqlx::query(crate::db::pg_sql(
         "INSERT INTO certificates (serial, subject_dn, issuer_dn, not_before, not_after, der_encoded, ca_id, profile, status) \

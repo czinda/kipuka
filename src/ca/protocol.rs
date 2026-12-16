@@ -12,6 +12,7 @@ use synta_certificate::{
     cms_2010_types::IssuerAndSerialNumber,
     cms_rfc5652_types::{Attribute, EncapsulatedContentInfo, SignedData, SignerInfo},
 };
+use synta_cmc::cmc_types::{PKIData, PKIResponse, TaggedAttribute, TaggedRequest};
 
 /// Wrap a CMC PKIResponse in authenticated CMS and include all issued certificates.
 pub(crate) fn signed_cmc(
@@ -126,34 +127,60 @@ pub(crate) fn protect_cmp(
     run().map_err(|e| KipukaError::Ca(format!("CMP response signing failed: {e}")))
 }
 
+/// Decode RFC 5272 first. The old 0.2.6 fork wrapped PKCS#10 requests in
+/// an explicit [0] tag. Accept only that exact legacy encoding on fallback.
+pub(crate) fn parse_cmc_data(der: &[u8]) -> Result<PKIData<'_>, synta_cmc::CmcError> {
+    use synta_cmc::cmc_types::{OtherMsg, TaggedCertificationRequest, TaggedContentInfo};
+
+    #[derive(synta::Asn1Choice)]
+    enum LegacyRequest<'a> {
+        #[asn1(tag(0, explicit))]
+        Tcr(TaggedCertificationRequest<'a>),
+    }
+
+    #[derive(synta::Asn1Sequence)]
+    struct LegacyData<'a> {
+        controls: Vec<TaggedAttribute<'a>>,
+        requests: Vec<LegacyRequest<'a>>,
+        cms: Vec<TaggedContentInfo<'a>>,
+        other: Vec<OtherMsg<'a>>,
+    }
+
+    synta_cmc::parser::parse_pki_data(der).or_else(|err| {
+        let mut decoder = Decoder::new(der, Encoding::Der);
+        let Ok(legacy) = decoder.decode::<LegacyData<'_>>() else {
+            return Err(err);
+        };
+        if legacy.requests.is_empty() || legacy.to_der()? != der {
+            return Err(err);
+        }
+        Ok(PKIData {
+            control_sequence: legacy.controls,
+            req_sequence: legacy
+                .requests
+                .into_iter()
+                .map(|LegacyRequest::Tcr(entry)| TaggedRequest::Tcr(entry))
+                .collect(),
+            cms_sequence: legacy.cms,
+            other_msg_sequence: legacy.other,
+        })
+    })
+}
+
 pub(crate) struct CmcRequest {
     pub body_part_id: u32,
     pub request_type: u32,
     pub der: Vec<u8>,
 }
 
-/// Decode the PKCS#10 TaggedRequest choice. Accept the explicit Synta builder
-/// encoding and standards clients' implicit context tag without guessing CSR bytes.
-pub(crate) fn cmc_requests(
-    data: &synta_certificate::cmc_types::PKIData<'_>,
-) -> Result<Vec<CmcRequest>, KipukaError> {
+/// Accept only PKCS#10 requests for local enrollment and preserve the signed CSR bytes.
+pub(crate) fn cmc_requests(data: &PKIData<'_>) -> Result<Vec<CmcRequest>, KipukaError> {
     let parse = || -> Result<Vec<CmcRequest>, Box<dyn std::error::Error>> {
         let mut result = Vec::new();
-        for raw in &data.req_sequence {
-            let mut decoder = Decoder::new(raw.as_bytes(), Encoding::Der);
-            let tag = decoder.peek_tag()?;
-            if tag != Tag::context_specific_constructed(0) {
+        for request in &data.req_sequence {
+            let TaggedRequest::Tcr(entry) = request else {
                 return Err("local CMC supports PKCS#10 TaggedRequest only".into());
-            }
-            let inner = decoder.enter_constructed(tag)?;
-            let explicit = synta_certificate::cmc_types::TaggedCertificationRequest::from_der(
-                inner.remaining(),
-            );
-            let mut implicit = raw.as_bytes().to_vec();
-            implicit[0] = 0x30;
-            let entry = explicit.or_else(|_| {
-                synta_certificate::cmc_types::TaggedCertificationRequest::from_der(&implicit)
-            })?;
+            };
             let id = u32::try_from(entry.body_part_id.as_i64()?)?;
             if result.iter().any(|r: &CmcRequest| r.body_part_id == id) {
                 return Err("duplicate CMC body part ID".into());
@@ -178,14 +205,12 @@ pub(crate) fn cmc_transaction(
     };
     let bind = || -> Result<Vec<u8>, Box<dyn std::error::Error>> {
         let value = Integer::from_i64(transaction).to_der()?;
-        let mut response = synta_certificate::cmc_types::PKIResponse::from_der(response)?;
-        response
-            .control_sequence
-            .push(synta_certificate::cmc_types::TaggedAttribute {
-                body_part_id: Integer::from_i64(0),
-                attr_type: ObjectIdentifier::new(synta_cmc::oids::ID_CMC_TRANSACTION_ID)?,
-                attr_values: SetOf::from_vec(vec![RawDer(&value)]),
-            });
+        let mut response = PKIResponse::from_der(response)?;
+        response.control_sequence.push(TaggedAttribute {
+            body_part_id: Integer::from_i64(0),
+            attr_type: ObjectIdentifier::new(synta_cmc::oids::ID_CMC_TRANSACTION_ID)?,
+            attr_values: SetOf::from_vec(vec![RawDer(&value)]),
+        });
         Ok(response.to_der()?)
     };
     bind().map_err(|e| KipukaError::Ca(e.to_string()))
@@ -223,6 +248,71 @@ mod review_protocol_regressions {
             .unwrap();
         cert.sign(&key, MessageDigest::sha256()).unwrap();
         (cert.build(), key.private_key_to_pem_pkcs8().unwrap())
+    }
+
+    #[test]
+    fn cmc_requests_preserve_pkcs10_and_reject_duplicate_ids() {
+        // The CMC parser treats the inner CSR as opaque DER.
+        let csr = [0x30, 0x03, 0x02, 0x01, 0x01];
+        let der = synta_cmc::PKIDataBuilder::new()
+            .add_pkcs10_request(&csr)
+            .unwrap()
+            .build()
+            .unwrap();
+        let mut data = parse_cmc_data(&der).unwrap();
+        let requests = cmc_requests(&data).unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].body_part_id, 1);
+        assert_eq!(requests[0].der, csr);
+
+        data.req_sequence.push(data.req_sequence[0].clone());
+        assert!(matches!(
+            cmc_requests(&data),
+            Err(KipukaError::BadRequest(_))
+        ));
+    }
+
+    #[test]
+    fn cmc_legacy_explicit_pkcs10_preserves_csr_and_requires_exact_der() {
+        // Output of the 0.2.6 fork's PKIDataBuilder for an opaque test CSR.
+        let mut der = vec![
+            0x30, 20, 0x30, 0, 0x30, 12, 0xa0, 10, 0x30, 8, 2, 1, 1, 0x30, 3, 2, 1, 1, 0x30, 0,
+            0x30, 0,
+        ];
+        let data = parse_cmc_data(&der).unwrap();
+        let requests = cmc_requests(&data).unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].body_part_id, 1);
+        assert_eq!(requests[0].der, [0x30, 3, 2, 1, 1]);
+        der.push(0);
+        assert!(parse_cmc_data(&der).is_err());
+        der.pop();
+        // Tag [1] can parse as CRMF, but must never reach PKCS#10 enrollment.
+        der[6] = 0xa1;
+        if let Ok(data) = parse_cmc_data(&der) {
+            assert!(matches!(
+                cmc_requests(&data),
+                Err(KipukaError::BadRequest(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn cmc_requests_reject_other_request_formats() {
+        let data = PKIData {
+            req_sequence: vec![TaggedRequest::Orm(synta_cmc::cmc_types::OtherReqMsg {
+                body_part_id: Integer::from_i64(1),
+                request_message_type: ObjectIdentifier::new(&[1, 2, 3]).unwrap(),
+                request_message_value: RawDer(&[0x05, 0x00]),
+            })],
+            control_sequence: vec![],
+            cms_sequence: vec![],
+            other_msg_sequence: vec![],
+        };
+        assert!(matches!(
+            cmc_requests(&data),
+            Err(KipukaError::BadRequest(_))
+        ));
     }
 
     #[test]

@@ -23,6 +23,7 @@ use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
+use rustls::pki_types::{CertificateDer, pem::PemObject};
 
 use subtle::ConstantTimeEq;
 
@@ -254,7 +255,6 @@ fn validate_admin_cert(
     client_cert_der: &[u8],
     admin_cfg: &crate::config::AdminConfig,
 ) -> Result<(String, AdminRole), String> {
-    use std::io::BufReader;
     use synta_certificate::SignatureVerifier;
 
     // 1. Parse the client certificate.
@@ -281,8 +281,7 @@ fn validate_admin_cert(
         None => {
             let pem_data = std::fs::read(ca_file)
                 .map_err(|e| format!("failed to read admin CA file '{ca_file}': {e}"))?;
-            let mut reader = BufReader::new(&pem_data[..]);
-            let certs: Vec<Vec<u8>> = rustls_pemfile::certs(&mut reader)
+            let certs: Vec<Vec<u8>> = CertificateDer::pem_slice_iter(&pem_data)
                 .filter_map(|r| r.ok())
                 .map(|c| c.to_vec())
                 .collect();
@@ -347,29 +346,9 @@ fn validate_admin_cert(
     // 4. Validate certificate temporal validity (notBefore / notAfter).
     {
         let validity = &client_cert.tbs_certificate.validity;
-        let now = chrono::Utc::now();
-
-        // Convert a synta Time (UtcTime or GeneralizedTime) to chrono DateTime.
-        let time_to_chrono =
-            |t: &synta_certificate::Time| -> Result<chrono::DateTime<chrono::Utc>, String> {
-                let (year, month, day, hour, minute, second) = match t {
-                    synta_certificate::Time::UtcTime(ut) => {
-                        (ut.year, ut.month, ut.day, ut.hour, ut.minute, ut.second)
-                    }
-                    synta_certificate::Time::GeneralTime(gt) => {
-                        (gt.year, gt.month, gt.day, gt.hour, gt.minute, gt.second)
-                    }
-                };
-                let naive = chrono::NaiveDate::from_ymd_opt(year.into(), month.into(), day.into())
-                    .and_then(|d| d.and_hms_opt(hour.into(), minute.into(), second.into()))
-                    .ok_or_else(|| {
-                        format!("invalid date components: {year}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}")
-                    })?;
-                Ok(naive.and_utc())
-            };
-
-        let nb = time_to_chrono(&validity.not_before)?;
-        let na = time_to_chrono(&validity.not_after)?;
+        let now = time::OffsetDateTime::now_utc();
+        let nb = crate::auth::certificate::time(&validity.not_before)?;
+        let na = crate::auth::certificate::time(&validity.not_after)?;
 
         if now < nb {
             return Err(format!(
