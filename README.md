@@ -48,12 +48,13 @@ inspired by the [Akamu](https://codeberg.org/abbra/akamu) ACME server.
 ### Cryptographic Operations
 - **CMS SignedData verification** with signedAttrs support (RFC 5652 S5.4)
 - **CMS EnvelopedData construction** for encrypted EST responses
-- **OCSP stapling** and response signature verification
+- **OCSP stapling** in the TLS handshake (opt-in), with must-staple support
 - **CRL distribution point** fetching with revocation checking
 - **CSR self-signature validation** with key size enforcement
 - **Real certificate parsing** via synta-certificate (no placeholders)
-- **CNSA Suite profile validation** (RFC 8603)
-- **Post-quantum algorithm pairing** validation (RFC 9688/9882/9936)
+- **CNSA Suite profile validation**: CNSA 1.0 (RFC 8603) and CNSA 2.0, each
+  off by default with an audit mode (RFC 9688/9882/9936 pairing validation is
+  *not* implemented — see the register)
 
 ### Infrastructure
 - **Multi-CA with HA failover**: active-passive, round-robin, weighted, and
@@ -75,7 +76,9 @@ inspired by the [Akamu](https://codeberg.org/abbra/akamu) ACME server.
 - **PQC-ready**: ML-DSA signing (FIPS 204), ML-KEM key encapsulation (FIPS 203),
   and composite hybrid algorithms via Synta and PKCS#11
 - **Audit logging**: structured event recording; no independent NIAP certification claimed
-- **synta-cmc crate**: RFC 5272 CMC protocol implementation covering 13 RFCs
+- **synta-cmc crate**: RFC 5272 CMC protocol implementation. The id-cmc arc is
+  defined, but only a small subset of control OIDs is enforced in enrollment
+  paths
 
 ### CoAP/DTLS Transport (RFC 7252 / RFC 9148)
 - **EST-coaps** (RFC 9148): EST enrollment over CoAP/DTLS for constrained devices
@@ -120,10 +123,25 @@ podman run --rm \
 
 ### Build from source
 
-Use Rust 1.88 or newer, OpenSSL 3.5 or newer with development headers,
-`pkg-config`, Clang and CMake. Synta is pinned to a full Git revision in
-Cargo.toml and Cargo.lock; no sibling checkout is required. Local development
-patches belong in an uncommitted Cargo configuration.
+Use Rust 1.88 or newer. Synta is pinned to a full Git revision in Cargo.toml
+and Cargo.lock; no sibling checkout is required. Local development patches
+belong in an uncommitted Cargo configuration.
+
+On Debian or Ubuntu, the system dependencies are:
+
+```bash
+sudo apt-get install -y libssl-dev pkg-config clang cmake \
+    libclang-dev libkrb5-dev libsqlite3-dev
+```
+
+That is the same list `.github/workflows/ci.yml` installs. All seven are
+needed for `--all-features`: without `libkrb5-dev` the GSSAPI bindings fail to
+build, which `cargo check --all-features` reports as a panic in a build script
+rather than a missing package.
+
+OpenSSL 3.5 or newer is needed for ML-DSA. Earlier versions build and run
+everything else; synta gates its ML-DSA support on OpenSSL 3.3 or newer, so on
+3.3 and 3.4 post-quantum signing compiles in and then fails at runtime.
 
 ```bash
 # Build
@@ -172,57 +190,45 @@ Migrations run at startup when `database.run_migrations = true`; there is no
 
 ## Standards references and implementation scope
 
-### Protocol Standards
+### Standards
 
-| Standard | Scope | Status |
-|----------|-------|--------|
-| RFC 7030 | EST (Enrollment over Secure Transport) | Core implementation |
-| RFC 8951 | EST clarifications | Implemented |
-| RFC 8295 | EST extensions for PAL packages | Not implemented by custom /cms/* routes |
-| RFC 4210 | CMP (Certificate Management Protocol) | Enrollment, revocation, general messages |
-| RFC 8739 | ACME STAR extension | Not implemented; custom EST renewal is distinct |
-| RFC 5272 | CMC (Certificate Management over CMS) | /fullcmc endpoint via synta-cmc |
-| RFC 6402 | CMC Updates | Implemented |
-| RFC 5273 | CMC Transport Protocols | HTTP transport |
-| RFC 5274 | CMC Compliance Requirements | Per-agent-type validation |
-| RFC 5652 | CMS (Cryptographic Message Syntax) | SignedData verification, EnvelopedData construction |
-| RFC 4211 | CRMF (Certificate Request Message Format) | In TaggedRequest |
-| RFC 2986 | PKCS#10 (Certification Request Syntax) | Primary CSR format |
-| RFC 5280 | X.509 PKI Certificate and CRL Profile | Via synta-certificate |
-| RFC 7252 | CoAP (Constrained Application Protocol) | CoAP transport layer |
-| RFC 9483 | Lightweight CMP Profile | No complete conformance claim |
-| RFC 9148 | EST-coaps (EST over CoAP) | Constrained device enrollment |
-| RFC 7959 | CoAP Block-Wise Transfers | Large payload support |
-| RFC 9908 | CSR Attributes Clarification | CSR template mode for /csrattrs |
-| draft-est-renewal-info | EST Renewal Information | GET /renewal-info/:cert_id |
+kipuka's per-capability status, the standards each capability claims, and what
+is deliberately **not** claimed are in the
+**[capability register](docs/capabilities.md)**, rendered from
+`docs/capabilities.toml`.
 
-### Algorithm and Security Standards
+That file is normative and this one is not. Three tables used to live here,
+each a hand-maintained copy that drifted — claiming CNSA Suite validation that
+did not exist, post-quantum pairing validation that still does not, "FIPS
+140-3 via HSM integration" (kipuka is not a cryptographic module and cannot be
+FIPS 140-3 validated), and RFC 9483 for EST-coaps, which is RFC 9148.
+`tests/capability_claims.rs` now fails CI if a claim in the register is not
+backed by an open issue, a running test, or a line of code that exists, and it
+forbids status glyphs in this file so the copy cannot come back.
 
-| Standard | Scope | Status |
-|----------|-------|--------|
-| RFC 5753 | ECC Algorithms in CMS | ECDSA/ECDH OIDs |
-| RFC 5754 | SHA-2 Algorithms with CMS | Algorithm conventions |
-| RFC 5816 | ESSCertIDv2 for CMS | Signing cert attribute |
-| RFC 8603 | CNSA Suite Profile | Profile validation |
-| RFC 9688/9882/9936 | Post-Quantum CMS (ML-DSA/ML-KEM) | Algorithm pairing validation |
-| RFC 7906 | NSA CMS Key Management Attributes | Key provenance OIDs |
-
-### Standards references and implementation scope Frameworks
-
-| Standard | Scope | Status |
-|----------|-------|--------|
-| CA/B Forum BR | Certificate profiles, validity | Enforced |
-| NIAP CA PP v2.0 | Protection Profile | Mapped ([docs](docs/compliance/niap-ca-pp.md)) |
-| FIPS 140-3 | Cryptographic modules | Via HSM integration |
+Read [support and assurance boundaries](docs/support-boundaries.md) before
+relying on any conformance statement: no RFC conformance, NIAP certification,
+FIPS module validation or CA/B Forum compliance is established by source
+review or unit tests.
 
 ## HSM Compatibility
 
-| Vendor | Model | PKCS#11 | Key Gen | Signing | Key Wrap | Status |
-|--------|-------|---------|---------|---------|----------|--------|
-| Entrust | nShield Connect/Solo | v2.40 | RSA, EC | RSA, ECDSA | AES-WRAP, RSA-OAEP | Supported |
-| Utimaco | CryptoServer Se/CP5 | v2.40 | RSA, EC | RSA, ECDSA | AES-WRAP | Supported |
-| Kryoptic | SoftHSM-compatible | v2.40 | RSA, EC | RSA, ECDSA | AES-WRAP | Dev/Test |
-| Thales | Luna 7 (CSP11/TCT) | v2.40 | RSA, EC | RSA, ECDSA | AES-WRAP, RSA-OAEP | Supported |
+kipuka speaks generic PKCS#11. A "vendor" here is a default library path plus
+advisory notes — not a different code path.
+
+| Vendor | Model | Library mapping | Notes |
+|--------|-------|-----------------|-------|
+| Entrust | nShield Connect/Solo | Yes | |
+| Utimaco | CryptoServer Se/CP5 | Yes | |
+| Kryoptic | software token | Yes | Dev/test; no hardware key protection |
+| Thales | Luna 7 (CSP11/TCT) | Yes | |
+
+The per-vendor Key Gen, Signing and Key Wrap columns that used to be here were
+hand-written tables, and kipuka no longer consults them: what it will attempt
+on a token is probed from that token with `C_GetMechanismList` at startup, and
+a token's answer overrides any table. None of those tables listed a single
+`CKM_ML_*` mechanism, which is why HSM-backed post-quantum key generation was
+unreachable regardless of the token (#13).
 
 See [`docs/compliance/hsm-compatibility.md`](docs/compliance/hsm-compatibility.md) for
 detailed per-vendor configuration and known limitations.

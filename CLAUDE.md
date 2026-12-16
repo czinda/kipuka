@@ -14,6 +14,13 @@ Capability claims in this file are tagged:
 - ⛔ **not wired** — code exists but is dead at runtime (routes commented out, `Option` field
   never set, feature gate undefined) or the claim is unimplemented.
 
+- ➖ **out-of-scope** — not something kipuka conforms to, by design. A boundary, not a gap.
+
+The fourth category was missing, and its absence is why ACME STAR (RFC 8739) and the
+Lightweight CMP Profile (RFC 9483) kept being marked ⛔: a reader saw a gap where there
+was a boundary, and 23 code sites asserted RFC 8739 conformance in contradiction of
+`docs/support-boundaries.md`.
+
 A gap audit on 2026-09-15 filed tracking issues for every ⛔/🟡 item. Do not describe a ⛔
 item as working in commits, docs, or user-facing output until its issue closes.
 
@@ -60,7 +67,12 @@ described working code as absent.
   GenMsgContent is answered with every supported type. The `id-it-*` constants are
   transcribed locally (synta generates none) and pinned by `id_it_oids_match_the_registry`.
   Covered by `tests/cmp_genm.rs`. Request/response ASN.1 elsewhere remains partial (#15)
-- ⛔ STAR certificates (RFC 8739) — fully implemented but StarManager/renewal task never started; routes return 503 (#7)
+- ✅ Automatic-renewal orders — StarManager is constructed and restored at
+  `main.rs:338` and the renewal task spawned at `:362`, when `[star].enabled`, which is
+  off by default. The 503 that #7 describes is what an operator gets with the feature
+  switched off, so #7 is closable. The renewal **model** is the one RFC 8739 specifies
+  for ACME, served over EST; that is not the ACME protocol and not RFC 8739 conformance
+  (➖ `acme-star` in the register)
 - 🟡 synta-cmc: RFC 5272 CMC (PKIData/PKIResponse builders/parsers) — PKCS#10 only; see #16/#20/#21
 - ✅ CMS SignedData verification and EnvelopedData construction (RFC 5652)
 - 🟡 Multi-CA HA failover — HaManager **is** wired (main.rs:328-331) and runs when `[ha].enabled`; failover strategies, circuit breaker, and the health loop are exercised by `tests/ha_failover.rs`/`tests/multi_ca_ha.rs`. Residual gaps (#8): `QueueAndRetry` and its retry-queue machinery were unreachable and have been **deleted** — a failed enrollment is rejected, never re-routed to another issuer, because selecting one is an authorization decision; `[ha]` example configs are shipped (`kipuka.toml.example`, `contrib/local-dev/kipuka-ha.toml`); the HA-*disabled* `/admin/health` count that used to falsely report "healthy" is now fixed (merged: 7568d75, PR #31 / MR !6)
@@ -83,96 +95,75 @@ described working code as absent.
   been removed (#6). Note `kipuka-otp`'s `DbOtpStore`/`OtpGenerator`/`OtpValidator` are
   still unused by the server.
 - 🟡 Revocation/security: OCSP checking ✅; CRL fallback only on mTLS re-enroll path (#19); OCSP stapling built but not wired into TLS (#12); ✅ CSR self-signature/PoP **is** enforced at the `ca::issue::issue_certificate` chokepoint (RFC 7030 §4.2), so every direct-signing path inherits it; a failed PoP now returns 400 and is audited as enroll.reject (#9 core done; see tests/csr_pop.rs)
-- 🟡 CoAP transport (RFC 7252/9148/9483): EST-coaps enrollment works over **plaintext**
-  CoAP; DTLS not implemented (#9). ✅ serverkeygen over CoAP returns the key and certificate
-  in an RFC 8710 `multipart/core` container; the part ordering has not been re-checked
-  against RFC 9148 §5.5 (the IETF hosts are blocked from the build environment) and is
-  pinned by `tests/coap_serverkeygen.rs`. A Dogtag-backed label is HTTP-only (#18).
+- ✅ CoAP transport (RFC 7252/7959/9148): **DTLS is implemented and mandatory**, not
+  absent. `CoapDtlsServer::bind` builds a `DtlsContext` with client-certificate
+  verification and every datagram passes through `DtlsConnection::receive`; there is no
+  plaintext datapath to fall back to. #9 should be **narrowed** to what is genuinely
+  missing — no automated handshake test — not closed. ✅ serverkeygen over CoAP returns
+  the key and certificate in an RFC 8710 `multipart/core` container; the part ordering
+  has not been re-checked against RFC 9148 (the IETF hosts are blocked from the build
+  environment) and is pinned by `tests/coap_serverkeygen.rs`. A Dogtag-backed label is
+  HTTP-only (#18).
 - ✅ SQLite/PostgreSQL/MariaDB database backends (via sqlx Any driver)
 - Container image: quay.io/czinda/kipuka (x86_64 latest, arm64 latest-arm64)
 - API docs: kipuka.dev (GitLab Pages, cargo doc)
 - CI/CD: GitLab CI (see `.gitlab-ci.yml`)
 
-### Not wired / partial today (see tracking issues #9–#26)
-These are advertised elsewhere but do **not** serve traffic in the current build:
-STAR runtime (#7), EST-coaps DTLS (#9), software PQC issuance (#13 — HSM-backed is now
-reachable, software is blocked by the OpenSSL version), RFC 9688 CMC validation (#21).
+### Not wired / partial today
+Authoritative list: **[docs/capabilities.md](docs/capabilities.md)**. Summarised here
+only so a reader of this file is not misled:
+
+- **Software** PQC issuance (#13) — HSM-backed is reachable now that mechanisms are
+  probed from the token; software ML-DSA is blocked at build time by synta's OpenSSL
+  version gate.
+- **RFC 9688 CMC pairing validation** (#21) — deliberately deferred: which document
+  covers what could not be established from this environment.
+- **CNSA 2.0 acceptance** — the rejection path is exercised end to end, acceptance is
+  not, because this build cannot sign with ML-DSA.
+- **EST-coaps handshake test** (#9, once narrowed) — DTLS works; nothing tests the
+  handshake.
 
 Resolved since that audit, verified against this tree: server-side key generation (#17),
-CMS-EST routes (#10), OTP authentication (#6), serverkeygen over CoAP (#18), HSM-backed
-subscriber key generation (#14 in part — implemented, PKCS#11 calls unverified by CI),
-OCSP stapling (#12), CMP genm info types (#15 in part), CRMF on `/fullcmc` (#16),
-CNSA 1.0 profile validation (#20).
+CMS-EST routes (#10), `/fullcmc` route (#11), OTP authentication (#6), automatic-renewal
+runtime (#7), serverkeygen over CoAP (#18), HSM mechanism discovery (#13/#14 in part —
+PKCS#11 calls still unverified by CI), OCSP stapling (#12), CMP genm info types (#15 in
+part), CRMF on `/fullcmc` (#16), CNSA 1.0 profile validation (#20), CoAP audit
+durability (#23/#24).
+
+**Issue numbers**: the repository's issues are **#5–#24** (#5 and #22 closed) plus
+**#49–#51**. Anything outside that range is a pull request — GitHub numbers issues and
+pull requests from one sequence, so #3, #4, #25 and #26 look like issues and are not.
+`docs/issues.json` is the committed snapshot and `tests/capability_claims.rs` checks
+every cited number against it.
 
 ## Compliance
 
-Legend: ✅ working · 🟡 partial · ⛔ not wired at runtime (see #9–#26).
+**Per-capability status, the standards each capability claims, and what is
+deliberately not claimed: [docs/capabilities.md](docs/capabilities.md)**,
+rendered from `docs/capabilities.toml`, which is normative.
 
-### Core Protocol RFCs
-- ✅ RFC 7030 (EST — Enrollment over Secure Transport) — /cacerts, /simpleenroll,
-  /simplereenroll, /csrattrs, /serverkeygen (opt-in); 🟡 /fullcmc — registered, no CRMF (#16)
-- ✅ RFC 8951 (EST clarifications)
-- ✅ RFC 8295 (CMS-EST — EST with CMS) — routes live; responses wrapped in EnvelopedData
-- 🟡 RFC 4210 (CMP — Certificate Management Protocol) — genm answers caCerts, certReqTemplate and unsupportedOIDs; other ASN.1 partial (#15)
-- ⛔ RFC 8739 (STAR — Short-Term Automatic Renewal) — not wired at runtime (#7)
-- 🟡 RFC 5272 (CMC — Certificate Management over CMS) + RFC 6402 (CMC Updates) — PKCS#10 only (#16)
-- RFC 5273 (CMC Transport Protocols)
-- RFC 5274 (CMC Compliance Requirements)
-- RFC 5652 (CMS — Cryptographic Message Syntax)
-- RFC 4211 (CRMF — Certificate Request Message Format)
-- RFC 2986 (PKCS#10 — Certification Request Syntax)
-- RFC 5280 (X.509 PKI Certificate and CRL Profile)
-- draft-ietf-lamps-rfc5272bis (CMC next-gen, tracking)
-- draft-ietf-lamps-est-renewal-info (EST Renewal Information)
-- RFC 9908 (CSR Attributes Clarification — draft-ietf-lamps-rfc7030-csrattrs)
+Do not restate that status here. Five documents used to carry their own copy
+and drifted independently in both directions — README claimed CNSA Suite
+validation that did not exist, while the shipped dashboard told operators that
+four working endpoints were "Not implemented". `tests/capability_claims.rs`
+now fails CI when a claim in the register is not backed by an open issue (from
+the committed `docs/issues.json` snapshot), a test that is not `#[ignore]`d, or
+a `path:line` that exists.
 
-### CoAP/DTLS Transport RFCs
-- ✅ RFC 7252 (CoAP — Constrained Application Protocol) — plaintext only
-- ⛔ RFC 9483 (DTLS as Transport for EST) — DTLS not bound to the CoAP listener (#9)
-- 🟡 RFC 9148 (EST-coaps — EST over CoAP) — enrollment, authz and serverkeygen work over
-  plaintext; DTLS missing (#9)
-- ✅ RFC 7959 (CoAP Block-Wise Transfers)
+To change a capability claim: edit `docs/capabilities.toml`, run
+`cargo run --bin render-capabilities`, and let the test tell you what the claim
+is missing.
 
-### Algorithm and Security RFCs
-- RFC 5753 (ECC Algorithms in CMS)
-- RFC 5754 (SHA-2 Algorithms with CMS)
-- RFC 5816 (ESSCertIDv2 for CMS)
-- ✅ RFC 8603 (CNSA 1.0 Suite Profile) — enforced at the `issue_verified_request` chokepoint
-  via `[est].cnsa_1_0` (`off` default / `audit` / `enforce`): ECDSA P-384 or RSA ≥3072 with
-  exponent 65537, request signed with SHA-384, CA `hash_algorithm` sha384. RSASSA-PSS passes
-  on its OID alone — parameters unchecked, marked `[CHECK]` in `src/ca/issue.rs`. Covered by
-  `tests/cnsa_profile.rs` (#20)
-- 🟡 CNSA 2.0 (post-quantum suite) — `[est].cnsa_2_0` checks the same chokepoint for
-  ML-DSA-87 / ML-KEM-1024 (Category 5 only; ML-DSA-44/65 and ML-KEM-512/768 refused) with a
-  sha384/sha512/none CA hash. Rejection is exercised end to end; **acceptance is not**, because
-  kipuka cannot sign with ML-DSA in software on this build (#13) — `enforce` needs an
-  ML-DSA-capable token. Composite ML-DSA is refused, marked `[CHECK]`. Enforcing both suites
-  at once is refused at startup: their algorithm sets are disjoint. Unit-covered by
-  `src/ca/issue.rs::cnsa2_tests`
-- 🟡 RFC 9688/9882/9936 (Post-Quantum ML-DSA/ML-KEM in CMS) — HSM-backed signing is no longer
-  gated by a static table: mechanisms are probed from the token, so a token offering
-  `CKM_ML_DSA_*` is used. Software signing is still blocked at build time (synta gates ML-DSA
-  on `cfg(ossl_mldsa)`, emitted at OpenSSL ≥3.3, while ML-DSA needs 3.5) and the PKCS#11 calls
-  are uncovered by CI. CMC pairing validation remains absent (#13, #21)
-- 🟡 RFC 7906 (NSA CMS Key Management Attributes)
+Per-requirement compliance mappings, which the register points at rather than
+duplicates:
 
-### Compliance Frameworks
-- CA/B Forum Baseline Requirements (target)
-- NIAP CA Protection Profile v2.0 — Tier 1 authz/RBAC/lockout landed (issues #3–#7, MR !1); gap work ongoing
-- 🟡 FIPS 140-3 (via HSM) — depends on a FIPS-validated token. `[hsm].require_fips =
-  "attested"` requires the token to expose a `CKO_VALIDATION` object at startup and records
-  the claim; nothing verifies it, `per-operation` is not implemented, and kipuka itself is
-  never within a module's validated boundary (#14)
-
-### synta-cmc Coverage (RFC 5272 implementation)
-- ✅ PKIData/PKIResponse builders and parsers
-- ✅ CMCStatus/CMCFailInfo with HTTP status mapping
-- 🟡 CMC control OIDs — the id-cmc arc is defined, but only a small subset (~5) is exercised in enrollment paths; the "35+" figure describes defined constants, not enforced controls
-- ✅ CNSA Suite profile validation (RFC 8603) — implemented in kipuka at the issuance
-  chokepoint, not in synta-x509-verification; `synta-cmc`'s `PolicyDefinition::new_server_cnsa()`
-  referenced by `compliance.rs:5` does not exist in the pinned synta (#20)
-- ⛔ ML-DSA digest pairing and ML-KEM wrap validation (RFC 9688) — not implemented in the CMC module (#21)
-- 🟡 RFC 5274 compliance checks per agent type (EE/RA/CA)
+- [docs/compliance/niap-ca-pp.md](docs/compliance/niap-ca-pp.md) — NIAP CA PP
+  v2.0, per SFR
+- [docs/compliance/cab-forum.md](docs/compliance/cab-forum.md) — CA/Browser
+  Forum Baseline Requirements
+- [docs/compliance/hsm-compatibility.md](docs/compliance/hsm-compatibility.md)
+- [docs/support-boundaries.md](docs/support-boundaries.md) — the prose
+  reference for what is out of scope
 
 ## Conventions
 - Match Akamu patterns: config TOML, multi-CA, axum routes, sqlx DB
