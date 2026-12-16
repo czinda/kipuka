@@ -165,7 +165,33 @@ log "entrypoint $(sha256sum "$0" 2>/dev/null | cut -c1-12), dogtag-pki $(rpm -q 
 # contrib/beaker/pkispawn-{ca,kra}.cfg.  dscreate only needs the instance
 # and a root suffix; pkispawn creates its own backends with
 # pki_ds_create_new_db.
-if [ ! -d "/etc/dirsrv/slapd-${DS_INSTANCE}" ]; then
+DS_CONF="/etc/dirsrv/slapd-${DS_INSTANCE}"
+DS_DB="/var/lib/dirsrv/slapd-${DS_INSTANCE}"
+
+# 389-ds keeps its configuration under /etc/dirsrv and its LDAP database
+# under /var/lib/dirsrv.  If only the first is on a volume, a recreated
+# container finds an instance that claims to exist with no database
+# behind it, and ns-slapd exits.  compose.dogtag.yaml now persists both;
+# this handles a volume set created before it did.
+#
+# The CA's certificate repository, requests and security domain live in
+# that database, so a CA in /var/lib/pki without it holds keys and no
+# records.  Both are cleared together rather than left half-present:
+# this is a throwaway test CA, and a silent empty repository would be
+# worse than reinstalling.
+if [ -d "${DS_CONF}" ] && [ ! -d "${DS_DB}" ]; then
+    log "DS configuration exists but its database is missing" \
+        "(${DS_DB}); the instance and any CA installed against it are" \
+        "being removed so both are rebuilt together"
+    rm -rf "${DS_CONF}" \
+           "/var/log/dirsrv/slapd-${DS_INSTANCE}" \
+           "/var/lib/pki/${PKI_INSTANCE}" \
+           "/etc/sysconfig/pki/tomcat/${PKI_INSTANCE}" \
+           "/etc/sysconfig/${PKI_INSTANCE}" \
+           "/var/log/pki/${PKI_INSTANCE}"
+fi
+
+if [ ! -d "${DS_CONF}" ]; then
     log "Creating 389 Directory Server instance '${DS_INSTANCE}'"
     cat > /tmp/ds.inf <<EOF
 [general]
@@ -192,10 +218,26 @@ fi
 log "Starting Directory Server"
 # dsctl's start uses systemctl, which is not available here; ns-slapd is
 # started directly and left in the background for pkispawn to use.
+#
+# Its own output and the instance's error log are echoed on failure: a
+# bare "ns-slapd failed to start" does not distinguish a missing
+# database from a port clash or a bad dse.ldif.
+DS_LOG="${DS_LOG:-/tmp/ns-slapd-start.log}"
 if ! pgrep -x ns-slapd >/dev/null 2>&1; then
-    /usr/sbin/ns-slapd -D "/etc/dirsrv/slapd-${DS_INSTANCE}" \
-        -i "/run/dirsrv/slapd-${DS_INSTANCE}.pid" \
-        || fail "ns-slapd failed to start"
+    mkdir -p "/run/dirsrv"
+    if ! /usr/sbin/ns-slapd -D "${DS_CONF}" \
+            -i "/run/dirsrv/slapd-${DS_INSTANCE}.pid" \
+            >"${DS_LOG}" 2>&1; then
+        printf '\n[dogtag] ---- ns-slapd output (%s) ----\n' "${DS_LOG}" >&2
+        sed 's/^/  | /' "${DS_LOG}" >&2
+        if [ -f "/var/log/dirsrv/slapd-${DS_INSTANCE}/errors" ]; then
+            printf '[dogtag] ---- last 30 lines of the instance error log ----\n' >&2
+            tail -n 30 "/var/log/dirsrv/slapd-${DS_INSTANCE}/errors" \
+                | sed 's/^/  | /' >&2
+        fi
+        printf '[dogtag] ---- end of output ----\n' >&2
+        fail "ns-slapd failed to start"
+    fi
 fi
 
 log "Waiting for LDAP on ${DS_PORT}"

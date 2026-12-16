@@ -53,7 +53,15 @@ services:
       - "8080:8080"
     volumes:
       - dogtag-data:/var/lib/pki
+      # 389-ds splits its state: configuration and NSS database under
+      # /etc/dirsrv, the actual LDAP database under /var/lib/dirsrv.
+      # Persisting only the former leaves a recreated container with an
+      # instance that claims to exist and has no database, so ns-slapd
+      # will not start.  The CA's certificate repository, requests and
+      # security domain all live in that database too, so without it the
+      # keys kept in /var/lib/pki belong to a CA with no records.
       - dogtag-ds:/etc/dirsrv
+      - dogtag-ds-data:/var/lib/dirsrv
       - dogtag-shared:/shared
     environment:
       - PKI_INSTALL_KRA=true
@@ -99,4 +107,5 @@ services:
 volumes:
   dogtag-data:
   dogtag-ds:
+  dogtag-ds-data:
   dogtag-shared:
