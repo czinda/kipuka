@@ -30,6 +30,16 @@ Deployment controls and independent interoperability evidence remain necessary.
   auditor cannot currently verify the chain. Signing itself is supported and
   accepted; an earlier revision of this document said it was rejected at
   configuration validation, which was wrong.
+* Revocation checking is **off by default**. `[ocsp].enabled` defaults to
+  false and `check_revocation` then returns success without checking, so a
+  default deployment accepts a revoked client certificate on re-enrollment.
+  CRL checking is a fallback beneath OCSP on the mTLS re-enroll path only; it
+  is not a general revocation check.
+* CRLs are generated but **not published**. The refresh task builds and signs a
+  real `CertificateList` per CA and audits it, then stores it in an in-memory
+  cache that nothing reads. No route serves it and no file is written. The CRL
+  distribution point kipuka writes into certificates must be served by
+  something else.
 * Audit row bounds and halt policies use database persistence; operation
   admission must record a durable request before signing. The syslog alarm
   action sends LOG_AUTHPRIV/LOG_ALERT datagrams to the system logger; failures
@@ -39,6 +49,16 @@ Deployment controls and independent interoperability evidence remain necessary.
   `rotation_check_interval_secs`) have been removed and setting any of them is
   now a startup error. Records go to the database and the process log; forward
   and rotate the process log with the system logging sink.
+* `[audit].overflow_policy` defaults to `drop_oldest`, which deletes the oldest
+  rows when `max_rows` is reached. That breaks both a retention obligation and
+  the chain's continuity with what was deleted. A deployment with a retention
+  requirement must set `halt`.
+* Certificate profile enforcement is narrower than "validates CSRs against the
+  CA/B Forum Baseline Requirements" suggests. There is no CN-in-SAN check, no
+  SAN-presence requirement, no weak-key or ROCA screening, and no Certificate
+  Transparency. `min_ecdsa_curve` is a floor, not an allow-list, so P-521 is
+  accepted everywhere. See the per-clause table in
+  [compliance/cab-forum.md](compliance/cab-forum.md).
 
 Tests with ignored bodies or source-only assertions are development aids, not
 end-to-end protocol certification. Hardware PKCS#11 and live remote database /

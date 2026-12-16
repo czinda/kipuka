@@ -582,3 +582,157 @@ fn no_document_claims_a_password_hashing_kdf() {
         }
     }
 }
+
+/// Every `snake_case` identifier a compliance document quotes in backticks must
+/// exist in the tree.
+///
+/// This guard exists because the same defect occurred five times, and it is the
+/// most dangerous kind a compliance document can carry: a row that names a
+/// configuration key which does not exist reads as "this control is available,
+/// switch it on", so an operator does not build the control they have been told
+/// they already have. The five were `allowed_key_types` and `require_san` (CA/B
+/// Forum, key and extension rows), `require_ct` (cited twice in the Certificate
+/// Transparency section, which also claimed the feature could be *disabled*
+/// with it), and `hmac_key` — that last one introduced while correcting the
+/// other four, which is the clearest argument for checking this mechanically
+/// rather than by reading carefully.
+///
+/// `require_san` is why the comparison is on whole normalised tokens rather
+/// than substrings: the real key is `require_san_match`, so a substring test
+/// would have accepted the citation and missed that the two are different
+/// controls — one a certificate profile rule, the other enrollment
+/// authorization.
+#[test]
+fn every_identifier_a_compliance_doc_quotes_exists_in_the_tree() {
+    use std::collections::HashSet;
+
+    /// Normalise an identifier for comparison: case and separators carry no
+    /// meaning across a `#[serde(rename_all = "snake_case")]` boundary, where
+    /// `DropOldest` in Rust is `drop_oldest` in TOML and the literal
+    /// `drop_oldest` appears in no source file.
+    fn normalise(token: &str) -> String {
+        token
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .flat_map(|c| c.to_lowercase())
+            .collect()
+    }
+
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let entries = match std::fs::read_dir(dir) {
+            Ok(e) => e,
+            Err(_) => return,
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if path.file_name().is_some_and(|n| n == "target") {
+                    continue;
+                }
+                walk(&path, out);
+            } else {
+                out.push(path);
+            }
+        }
+    }
+
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    for sub in ["src", "crates", "tests", "migrations", "contrib", "web"] {
+        walk(&root.join(sub), &mut files);
+    }
+    files.push(root.join("Cargo.toml"));
+    files.push(root.join("kipuka.toml.example"));
+
+    // Every identifier-shaped token the tree contains, plus every file stem,
+    // since a document may cite a test by its file name.
+    let mut known: HashSet<String> = HashSet::new();
+    for path in &files {
+        if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+            known.insert(normalise(stem));
+        }
+        let interesting = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| matches!(e, "rs" | "sql" | "toml" | "example" | "js"));
+        if !interesting {
+            continue;
+        }
+        // This file is excluded from the corpus it builds. The doc comment
+        // above names the four dead identifiers as examples, and including it
+        // put all four into `known` — so the guard was blind to precisely the
+        // defects it was written to catch, and passed when they were
+        // reintroduced. Found by probing it rather than by reading it.
+        if path.ends_with("tests/capability_claims.rs") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        for token in text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+            if !token.is_empty() {
+                known.insert(normalise(token));
+            }
+        }
+    }
+
+    // Not identifiers in the tree: an architecture name, and a log filename
+    // from a vendor's own configuration example. A document that needs to
+    // *deny* an identifier — to say a configuration key or test does not
+    // exist — must write it without backticks, as the HSM document's
+    // corrected test section does, rather than be added here.
+    const PROSE: &[&str] = &["e_g", "i_e", "x86_64", "kipuka_pkcs11"];
+
+    let docs = [
+        "docs/compliance/cab-forum.md",
+        "docs/compliance/niap-ca-pp.md",
+        "docs/compliance/hsm-compatibility.md",
+        "docs/support-boundaries.md",
+        "docs/capabilities.md",
+        "README.md",
+        "CLAUDE.md",
+        "AGENTS.md",
+    ];
+
+    let token_shaped = |t: &str| {
+        !t.is_empty()
+            && t.contains('_')
+            && t.starts_with(|c: char| c.is_ascii_lowercase())
+            && t.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    };
+
+    let mut missing: Vec<String> = Vec::new();
+    for doc in docs {
+        let path = root.join(doc);
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        // Backtick-quoted spans only. Prose outside them is not a citation.
+        for (i, span) in text.split('`').enumerate() {
+            if i % 2 == 0 {
+                continue; // outside backticks
+            }
+            for token in span.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+                if !token_shaped(token) || PROSE.contains(&token) {
+                    continue;
+                }
+                if !known.contains(&normalise(token)) {
+                    missing.push(format!("{doc}: `{token}`"));
+                }
+            }
+        }
+    }
+    missing.sort();
+    missing.dedup();
+
+    assert!(
+        missing.is_empty(),
+        "these documents quote identifiers that exist nowhere in the tree. A \
+         configuration key that does not exist reads as an available control, \
+         so an operator will not build it themselves. Either the identifier is \
+         misspelled, or it was renamed, or the control was never implemented \
+         and the row should say so:\n  {}",
+        missing.join("\n  ")
+    );
+}

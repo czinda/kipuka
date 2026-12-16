@@ -30,14 +30,19 @@ Requires:       openssl-libs
 kipuka is a Registration Authority (RA) and enrollment protocol server
 providing EST, CMP, CMC, custom CMS/renewal extensions and CoAP/DTLS
 enrollment. See the shipped support boundaries for implementation scope. It authenticates
-clients via mTLS, OTP, or GSSAPI/Kerberos, validates CSRs against CA/B
-Forum Baseline Requirements, and routes approved requests to a Certificate
-Authority (standalone signing or Dogtag PKI backend).
+clients via mTLS, OTP, or GSSAPI/Kerberos, applies a configurable certificate
+profile to each CSR, and routes approved requests to a Certificate Authority
+(standalone signing or Dogtag PKI backend).
 
-Features include post-quantum readiness (ML-DSA/ML-KEM per FIPS 204/203),
-HSM support (Entrust, Utimaco, Thales, Kryoptic via PKCS#11), multi-CA
-high availability with failover strategies and PKCS#11 integration.
-No NIAP or FIPS certification is established by this package.
+Features include HSM support via PKCS#11 (Entrust, Utimaco, Thales, Kryoptic),
+multi-CA high availability with failover strategies, and post-quantum
+algorithms (ML-DSA/ML-KEM per FIPS 204/203) on HSM-backed labels.
+
+No NIAP or FIPS certification is established by this package, and kipuka is
+not a validated cryptographic module. The certificate profile covers a subset
+of the CA/Browser Forum Baseline Requirements, not all of them; see the
+shipped docs/compliance/cab-forum.md for the per-clause mapping and
+docs/support-boundaries.md for what is out of scope.
 
 %prep
 %autosetup -n %{crate}-%{version}

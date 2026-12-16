@@ -280,18 +280,29 @@ deployment.
 
 ### Automated HSM tests
 
+**Corrected 2026-12.** This section previously told you to run a cargo test
+filtered on an "hsm-tests" feature, naming three per-operation tests (RSA
+signing, ECDSA signing, key wrap). No such feature exists and no tests carry
+those names, so all four commands failed — and `cargo test` exits 0 when a filter
+matches nothing, so the two that did not name the missing feature looked like
+a pass. Verifying a token against this document gave you nothing.
+
+The real integration test is `tests/hsm_serverkeygen.rs`. It is `#[ignore]`d,
+so it needs `--ignored`, and it skips with a `SKIP:` line rather than failing
+if `KIPUKA_HSM_LIBRARY` is unset — read the output, do not trust the exit
+code alone:
+
 ```bash
-# Run HSM integration tests (requires a configured PKCS#11 token)
 KIPUKA_HSM_LIBRARY=/usr/lib/libkryoptic_pkcs11.so \
 KIPUKA_HSM_PIN=1234 \
 KIPUKA_HSM_TOKEN_LABEL=kipuka-dev \
-cargo test --features hsm-tests -- hsm
-
-# Test a specific HSM operation
-cargo test --features hsm-tests -- hsm::test_sign_rsa
-cargo test --features hsm-tests -- hsm::test_sign_ecdsa
-cargo test --features hsm-tests -- hsm::test_key_wrap
+cargo test --test hsm_serverkeygen -- --ignored --nocapture
 ```
+
+Mechanism support is not covered by any automated test against real hardware.
+kipuka probes it from the token with `C_GetMechanismList` at startup and fails
+closed, so the authoritative answer for your token is kipuka's own startup
+log, not this document's tables.
 
 ### Manual verification
 
