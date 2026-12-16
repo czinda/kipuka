@@ -78,7 +78,7 @@ enabled        = true
 auth_method    = "bearer"
 bearer_token   = "conformance-test-token"
 
-# ── STAR Certificates (RFC 8739) ────────────────────────────────────────
+# ── Automatic-renewal orders (the RFC 8739 model, over EST) ─────────────
 [star]
 enabled                      = true
 min_renewal_interval_secs    = 3600

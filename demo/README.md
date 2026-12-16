@@ -21,7 +21,7 @@ mocked or faked.
 | 4 | CSR proof-of-possession enforced (tampered CSR → HTTP 400) | RFC 2986 / RFC 7030 |
 | 5 | Authenticated audit review — `GET /admin/audit` | NIAP FAU_GEN.1 / FAU_SAR.1 |
 | 6 | Tamper-evident audit hash chain (+ verifier unit tests) | NIAP FAU_STG.1 |
-| 7 | STAR order lifecycle: create (201 + first cert), fetch current cert (plain GET), renewal history, cancel (204), fetch refused (410 — implicit revocation) | RFC 8739 model over EST |
+| 7 | STAR order lifecycle: create (201 + first cert), fetch current cert (plain GET), renewal history, cancel (204), fetch refused (410 — implicit revocation) | The RFC 8739 renewal model, over EST — not ACME |
 
 The **roadmap** act (8) names capabilities that the demo does not exercise. Some
 are genuinely **not wired at runtime today** (EST-coaps DTLS, PQC issuance on the

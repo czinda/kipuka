@@ -135,7 +135,10 @@ CREATE TABLE IF NOT EXISTS server_generated_keys (
 
 CREATE INDEX IF NOT EXISTS idx_server_generated_keys_enrollment_id ON server_generated_keys (enrollment_id);
 
--- STAR (Short-Term Automatic Renewal) tables (RFC 8739)
+-- Short-Term Automatic Renewal order tables.  The renewal model is the
+-- one RFC 8739 specifies for ACME. These are not ACME objects.
+-- The "star_" prefix is retained deliberately, because renaming it would
+-- mean a three-backend migration on audit-adjacent data for no gain.
 CREATE TABLE IF NOT EXISTS star_orders (
     id                  TEXT    PRIMARY KEY,
     subject_dn          TEXT    NOT NULL,
@@ -309,7 +312,10 @@ CREATE TABLE IF NOT EXISTS server_generated_keys (
 
 CREATE INDEX IF NOT EXISTS idx_server_generated_keys_enrollment_id ON server_generated_keys (enrollment_id);
 
--- STAR (Short-Term Automatic Renewal) tables (RFC 8739)
+-- Short-Term Automatic Renewal order tables.  The renewal model is the
+-- one RFC 8739 specifies for ACME. These are not ACME objects.
+-- The "star_" prefix is retained deliberately, because renaming it would
+-- mean a three-backend migration on audit-adjacent data for no gain.
 CREATE TABLE IF NOT EXISTS star_orders (
     id                    TEXT             PRIMARY KEY,
     subject_dn            TEXT             NOT NULL,
@@ -460,7 +466,10 @@ CREATE TABLE IF NOT EXISTS server_generated_keys (
 
 CREATE INDEX IF NOT EXISTS idx_server_generated_keys_enrollment_id ON server_generated_keys (enrollment_id);
 
--- STAR (Short-Term Automatic Renewal) tables (RFC 8739)
+-- Short-Term Automatic Renewal order tables.  The renewal model is the
+-- one RFC 8739 specifies for ACME. These are not ACME objects.
+-- The "star_" prefix is retained deliberately, because renaming it would
+-- mean a three-backend migration on audit-adjacent data for no gain.
 CREATE TABLE IF NOT EXISTS star_orders (
     id                    VARCHAR(255) PRIMARY KEY,
     subject_dn            TEXT         NOT NULL,
@@ -826,6 +835,50 @@ async fn current_version(pool: &sqlx::AnyPool) -> Result<i32, KipukaError> {
         Err(_) => {
             // Table doesn't exist — this is a fresh database
             Ok(0)
+        }
+    }
+}
+
+#[cfg(test)]
+mod comment_tests {
+    use super::*;
+
+    /// A semicolon inside a SQL comment severs the statement after it.
+    ///
+    /// [`split_sql_statements`] splits on `;` and the caller strips
+    /// comment lines only afterwards, so a comment such as
+    /// `-- these are X; those are Y` ends the statement mid-comment and
+    /// hands the database a fragment beginning "those are Y". The
+    /// migration then fails at runtime with a syntax error naming a word
+    /// from an English sentence, which is a long way from the cause.
+    ///
+    /// This is not hypothetical: it happened while rewording the
+    /// automatic-renewal table comments, and cost five failing tests to
+    /// diagnose. Dollar-quoting is handled; comments are not.
+    #[test]
+    fn no_sql_comment_contains_a_semicolon() {
+        const MIGRATIONS: &[(&str, &str)] = &[
+            ("MIGRATION_V1_SQLITE", MIGRATION_V1_SQLITE),
+            ("MIGRATION_V1_POSTGRES", MIGRATION_V1_POSTGRES),
+            ("MIGRATION_V1_MARIADB", MIGRATION_V1_MARIADB),
+            ("MIGRATION_V3_SQLITE", MIGRATION_V3_SQLITE),
+            ("MIGRATION_V3_POSTGRES", MIGRATION_V3_POSTGRES),
+            ("MIGRATION_V3_MARIADB", MIGRATION_V3_MARIADB),
+        ];
+
+        for (name, sql) in MIGRATIONS {
+            for (number, line) in sql.lines().enumerate() {
+                let trimmed = line.trim_start();
+                if !trimmed.starts_with("--") {
+                    continue;
+                }
+                assert!(
+                    !trimmed.contains(';'),
+                    "{name} line {} is a comment containing a semicolon, which the \
+                     statement splitter will treat as a statement boundary: {trimmed:?}",
+                    number + 1
+                );
+            }
         }
     }
 }

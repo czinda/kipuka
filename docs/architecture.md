@@ -113,7 +113,7 @@
 - CMC request/response handling (RFC 5272)
 - CMS-EST layer (RFC 8295) for message-level CMS wrapping
 - CMP v3 protocol handler (RFC 9810) for ir/cr/kur/rr/genm
-- STAR certificate management (RFC 8739)
+- Automatic-renewal order management (the RFC 8739 model, over EST)
 - CSR attributes response building
 - Server key generation logic
 

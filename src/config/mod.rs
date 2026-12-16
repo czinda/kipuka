@@ -140,7 +140,7 @@ pub struct Config {
     #[serde(default)]
     pub dogtag: Option<kipuka_dogtag::DogtagConfig>,
 
-    /// STAR certificate configuration (RFC 8739).  Absent → STAR disabled.
+    /// Automatic-renewal order configuration.  Absent → disabled.
     #[serde(default)]
     pub star: Option<StarConfig>,
 

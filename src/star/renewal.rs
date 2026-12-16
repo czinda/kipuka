@@ -1,4 +1,6 @@
-//! Background renewal task for STAR certificates (RFC 8739).
+//! Background renewal task for automatic-renewal orders.
+//!
+//! See `crate::star` for why this is not RFC 8739 conformance.
 //!
 //! Spawns a tokio task that checks every 60 seconds for STAR orders
 //! with certificates approaching expiry.  When a certificate needs

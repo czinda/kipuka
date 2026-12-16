@@ -58,7 +58,9 @@ No new helpers that duplicate synta APIs.
 
 ## Track 5: STAR + GSSAPI ✅ COMPLETE
 
-### STAR (RFC 8739) — ✅ Implemented (`star/mod.rs`, `star/renewal.rs`)
+### Automatic-renewal orders — ✅ Implemented (`star/mod.rs`, `star/renewal.rs`)
+
+The RFC 8739 renewal model served over EST, not the ACME protocol.
 - [x] Use `CertificateBuilder` for short-lived certs
 - [x] PKCS#7 wrapping for certificate responses
 - [x] Background renewal task with order lifecycle management

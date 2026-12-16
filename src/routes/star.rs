@@ -1,4 +1,8 @@
-//! STAR (Short-Term Automatic Renewal) endpoints (RFC 8739).
+//! Short-Term Automatic Renewal endpoints, served over EST.
+//!
+//! The renewal model is the one RFC 8739 specifies for ACME; these are
+//! not ACME endpoints and emit no ACME problem documents. See
+//! `crate::star`.
 //!
 //! Extends the EST endpoint set (RFC 7030) with STAR semantics for
 //! automatic certificate renewal.  Clients create a STAR order once,
@@ -297,7 +301,7 @@ pub async fn post_star_order(
 /// Fetch the current (most recent) certificate for a STAR order.
 ///
 /// No authentication required — STAR certificates are designed to be
-/// fetched by any party that knows the order ID (RFC 8739 §3.4).
+/// fetched by any party that knows the order ID.
 ///
 /// # Response
 ///
@@ -346,7 +350,8 @@ pub async fn get_star_certificate(
             Ok(resp)
         }
         Err(StarError::OrderCancelled(_) | StarError::OrderExpired(_)) => {
-            // RFC 8739 §3.4: return 410 Gone for terminated orders.
+            // 410 Gone for terminated orders, so a client can tell a
+            // cancelled order from one that never existed.
             Ok(StatusCode::GONE.into_response())
         }
         Err(StarError::OrderNotFound(_)) => Err(KipukaError::NotFound),

@@ -71,7 +71,7 @@ use crate::state::AppState;
 ///     certs/{serial}/revoke POST
 ///
 /// /.well-known/est/star/
-///     POST                  Create STAR order (RFC 8739)
+///     POST                  Create an automatic-renewal order
 ///     {order_id}       GET  Fetch current certificate
 ///     {order_id}       DELETE Cancel STAR order
 ///     {order_id}/history GET List certificate series

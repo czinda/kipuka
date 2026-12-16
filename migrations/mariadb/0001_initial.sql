@@ -104,7 +104,8 @@ CREATE TABLE IF NOT EXISTS server_generated_keys (
 
 CREATE INDEX IF NOT EXISTS idx_server_generated_keys_enrollment_id ON server_generated_keys (enrollment_id);
 
--- STAR (Short-Term Automatic Renewal) tables (RFC 8739).
+-- Short-Term Automatic Renewal order tables.  The renewal model is the
+-- one RFC 8739 specifies for ACME. These are not ACME objects.
 -- Tracks STAR orders and their automatically renewed certificates.
 
 CREATE TABLE IF NOT EXISTS star_orders (

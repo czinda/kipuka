@@ -1,4 +1,8 @@
-//! STAR certificate configuration (RFC 8739).
+//! Automatic-renewal order configuration.
+//!
+//! The renewal model follows the one RFC 8739 specifies for ACME, served
+//! over EST instead. It is not the ACME protocol; see `crate::star` and
+//! `docs/support-boundaries.md`.
 //!
 //! The `[star]` section enables Short-Term Automatic Renewal certificates.
 //! When enabled, clients can request STAR orders that automatically renew

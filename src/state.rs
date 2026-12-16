@@ -80,7 +80,7 @@ pub struct AppState {
 
     /// STAR certificate manager (present when `[star]` is enabled).
     ///
-    /// Manages active STAR orders and their renewal state (RFC 8739).
+    /// Manages active automatic-renewal orders and their state.
     pub star_manager: Option<Arc<crate::star::StarManager>>,
 
     /// Timestamp when the server process started.

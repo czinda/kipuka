@@ -17,11 +17,14 @@ capabilities implemented and tested:
 
 ### Extended Protocols
 - **CMP v3** (RFC 9810) — Certificate Management Protocol at `/.well-known/cmp`
-  supporting ir/cr/kur/rr/genm message types with signature and MAC protection
+  routing ir/cr/kur/rr/genm message types, with signature and password-based
+  MAC protection. Request/response ASN.1 coverage within those types is partial
 - **CMS-EST** (RFC 8295) — CMS-wrapped EST endpoints at `/.well-known/est/cms/`
   for message-level security when TLS is terminated by a proxy
-- **STAR** (RFC 8739) — Short-Term Automatic Renewal certificates with background
-  renewal task and order lifecycle management
+- **Automatic renewal** — short-lived certificates renewed by a background task,
+  with order lifecycle management. The model is the one RFC 8739 specifies for
+  ACME, served over EST; it is not the ACME protocol and is not RFC 8739
+  conformance
 - **EST-coaps** (RFC 9148) — CoAP transport for constrained networks (kipuka-coap)
 
 ### CA Backends

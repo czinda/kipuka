@@ -1,4 +1,22 @@
-//! STAR (Short-Term Automatic Renewal) certificate management (RFC 8739).
+//! Short-Term Automatic Renewal orders over EST.
+//!
+//! # What this is, and is not
+//!
+//! The *model* here — an order that carries a renewal interval and an
+//! end date, and a short-lived certificate replaced automatically until
+//! that date — is the one RFC 8739 specifies for **ACME**, as the ACME
+//! STAR extension. kipuka serves it over EST.
+//!
+//! It is not the ACME protocol and must not be represented as RFC 8739
+//! conformance: there is no ACME account, no order object in ACME's
+//! encoding, no `urn:ietf:params:acme:error:*` problem documents, and no
+//! ACME directory. `docs/support-boundaries.md` says so, and this module
+//! previously asserted §-level conformance throughout in contradiction
+//! of it. Those assertions are gone; RFC 8739 is named here once, as the
+//! source of the design, which is the accurate claim.
+//!
+//! `README.md`'s wording is canonical: custom EST automatic-renewal
+//! orders.
 //!
 //! STAR issues short-lived certificates that auto-renew without client
 //! interaction.  The server pre-generates renewal certificates before the
@@ -20,7 +38,10 @@ use uuid::Uuid;
 
 /// Errors from STAR order and certificate operations.
 ///
-/// Maps to the problem document types defined in RFC 8739 §3.4.
+/// These are kipuka's own errors, rendered as ordinary EST/HTTP
+/// responses. They are **not** ACME problem documents: nothing here
+/// emits a `urn:ietf:params:acme:error:*` type, and the claim that it
+/// did was the least defensible of this module's RFC 8739 citations.
 #[derive(Debug, Error)]
 pub enum StarError {
     /// The requested STAR order does not exist.
@@ -29,7 +50,7 @@ pub enum StarError {
 
     /// The STAR order has been cancelled by the subscriber or IdO.
     ///
-    /// RFC 8739 §3.1.1: a cancelled order MUST NOT issue further certificates.
+    /// A cancelled order issues no further certificates.
     #[error("STAR order cancelled: {0}")]
     OrderCancelled(String),
 
@@ -39,7 +60,7 @@ pub enum StarError {
 
     /// The maximum number of renewals for this order has been reached.
     ///
-    /// RFC 8739 §3.1: `auto-renewal-end-date` determines when renewals stop.
+    /// The order's end date determines when renewals stop.
     #[error("STAR order {order_id} reached maximum renewals ({max})")]
     MaxRenewalsReached { order_id: String, max: u32 },
 
@@ -51,7 +72,7 @@ pub enum StarError {
 
     /// The requested renewal interval is outside the configured bounds.
     ///
-    /// RFC 8739 §3.1: the server advertises acceptable interval ranges.
+    /// The server bounds acceptable intervals through `[star]`.
     #[error("invalid renewal interval: {requested}s (allowed {min}s–{max}s)")]
     InvalidInterval { requested: u64, min: u64, max: u64 },
 
@@ -68,7 +89,7 @@ pub enum StarError {
 ///
 /// Each renewal produces a new `StarCertificate` that replaces the previous
 /// one.  Clients fetch the latest via the STAR certificate URL
-/// (RFC 8739 §3.3).
+/// over its lifetime.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StarCertificate {
     /// DER-encoded X.509 certificate (current renewal).
@@ -87,7 +108,7 @@ pub struct StarCertificate {
 
 /// Lifecycle status of a STAR order.
 ///
-/// RFC 8739 §3.1.1 defines the order state machine.
+/// The order state machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StarOrderStatus {
     /// The order is actively renewing certificates.
@@ -114,7 +135,7 @@ impl StarOrderStatus {
 
 /// A STAR order representing a recurring certificate renewal agreement.
 ///
-/// RFC 8739 §3.1: the order captures the renewal interval, total lifetime,
+/// The order captures the renewal interval, total lifetime,
 /// subject identity, and the CA responsible for issuance.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StarOrder {
@@ -128,12 +149,12 @@ pub struct StarOrder {
     pub profile: String,
     /// How often to renew the certificate.
     ///
-    /// RFC 8739 §3.1: `auto-renewal-lifetime` in the order resource.
+    /// How long each issued certificate lives.
     #[serde(with = "humantime_serde")]
     pub renewal_interval: Duration,
     /// When the STAR order expires and no more renewals are issued.
     ///
-    /// RFC 8739 §3.1: `auto-renewal-end-date`.
+    /// When automatic renewal stops.
     pub lifetime_end: DateTime<Utc>,
     /// Maximum number of certificates this order will produce.
     pub max_renewals: u32,
@@ -158,7 +179,7 @@ pub struct StarOrder {
 /// Manages STAR orders and certificate renewal state.
 ///
 /// `StarManager` is the server-side implementation of the STAR protocol
-/// (RFC 8739).  It tracks active orders in a concurrent map and provides
+/// It tracks active orders in a concurrent map and provides
 /// methods for the renewal loop to query which orders need new certificates.
 pub struct StarManager {
     /// Active STAR orders keyed by order ID.
@@ -302,7 +323,7 @@ impl StarManager {
     /// active-order limit, and computes the total number of renewals from
     /// the requested lifetime.
     ///
-    /// RFC 8739 §3.1: the server MUST validate `auto-renewal-lifetime` and
+    /// The server validates the requested lifetime and
     /// `auto-renewal-end-date` against its policy before accepting the order.
     #[allow(clippy::too_many_arguments)]
     pub fn create_order(
@@ -398,7 +419,7 @@ impl StarManager {
 
     /// Retrieve the current certificate for a STAR order.
     ///
-    /// RFC 8739 §3.3: clients GET the STAR certificate URL to obtain
+    /// Clients GET the order's certificate URL to obtain
     /// the latest renewal.
     pub fn get_current_certificate(&self, star_id: &str) -> Result<StarCertificate, StarError> {
         let order = self
@@ -475,7 +496,7 @@ impl StarManager {
 
     /// Cancel a STAR order.
     ///
-    /// RFC 8739 §3.1.2: the subscriber or IdO may cancel an active order.
+    /// The subscriber or identity owner may cancel an active order.
     /// After cancellation, no further certificates are issued.
     pub fn cancel_order(&self, star_id: &str) -> Result<(), StarError> {
         let mut order = self
