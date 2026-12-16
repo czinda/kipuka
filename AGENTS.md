@@ -27,9 +27,10 @@ Built on the Synta ASN.1/X.509 library. Architecture inspired by Akamu ACME serv
 - OCSP stapling, CRL fallback, CSR self-signature validation
 - CoAP/DTLS transport (RFC 7252/9483): EST-coaps enrollment for constrained devices via kipuka-coap
 - SQLite/PostgreSQL/MariaDB database backends (via sqlx Any driver)
-- Container image: quay.io/czinda/kipuka — CI pushes `:latest` (x86_64), `:<commit sha>`
-  and `:<git tag>` only. No job builds an arm64 tag; `:latest-arm64` is a stale
-  hand-pushed image and does not run. On arm64 build from `Containerfile`.
+- Container image: quay.io/czinda/kipuka — `.github/workflows/publish.yml` pushes a
+  multi-arch (amd64 + arm64) manifest to `:latest`, `:<commit sha>` and release tags,
+  gated on the quay repository secrets and not yet published. The images on quay today
+  were pushed by hand; `:latest-arm64` is broken. Until then build from `Containerfile`.
 - API docs: kipuka.dev (GitLab Pages, cargo doc)
 - CI/CD: GitLab CI (see `.gitlab-ci.yml`)
 

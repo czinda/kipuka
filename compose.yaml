@@ -48,22 +48,24 @@
 #
 # ── Which published tag ────────────────────────────────────────────────
 #
-# `container-publish` in .gitlab/ci/container.yml pushes exactly three
-# tags, all from an x86_64 runner: :latest (default branch), :<commit
-# sha>, and :<git tag>.  Nothing in this repository builds or pushes
-# :latest-arm64 or :latest-amd64, so those tags are whatever was last
-# pushed by hand.  The :latest-arm64 image on quay today exits
-# immediately with
+# :latest is a multi-architecture manifest and resolves to the right
+# image on both x86_64 and arm64, so these services need no per-platform
+# tag.  .github/workflows/publish.yml builds each architecture on its own
+# native runner and pushes the manifest; it runs only once the quay
+# credentials are configured as repository secrets.
+#
+# Until that first publication lands, the images on quay are the ones
+# pushed by hand before any pipeline could publish, and the arm64 one is
+# broken — it exits immediately with
 #
 #   kipuka: error while loading shared libraries: libgssapi_krb5.so.2
 #
-# and cannot have come from any commit here: every revision of
-# Containerfile copies libgssapi_krb5 into the runtime stage, and the CI
-# job builds the final stage and runs `kipuka --version` inside it.
+# which cannot have come from any commit here: every revision of
+# Containerfile copies libgssapi_krb5 into the runtime stage, and CI
+# builds the final stage and runs `kipuka --version` inside it.  Until
+# then, build from the working tree with compose.dev.yaml above.
 #
-# On Apple Silicon there is therefore no current published image to run:
-# build from the working tree with compose.dev.yaml above.  Override the
-# tag for any service with KIPUKA_IMAGE, e.g.
+# Override the image for any service with KIPUKA_IMAGE, e.g.
 #
 #   KIPUKA_IMAGE=quay.io/czinda/kipuka:<sha> podman compose --profile sqlite up
 #

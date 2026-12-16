@@ -78,13 +78,18 @@ described working code as absent.
   against RFC 9148 §5.5 (the IETF hosts are blocked from the build environment) and is
   pinned by `tests/coap_serverkeygen.rs`. A Dogtag-backed label is HTTP-only (#18).
 - ✅ SQLite/PostgreSQL/MariaDB database backends (via sqlx Any driver)
-- Container image: quay.io/czinda/kipuka — `container-publish` pushes `:latest`
-  (x86_64, default branch), `:<commit sha>` and `:<git tag>`. **No job builds an
-  arm64 tag**; `:latest-arm64` was pushed by hand and is broken (exits with
-  `libgssapi_krb5.so.2` missing). It matches no commit here — every revision of
-  `Containerfile` copies that library, and CI runs `kipuka --version` inside the
-  built image. On arm64 build from `Containerfile` (`compose.dev.yaml`) instead of
-  pulling.
+- Container image: quay.io/czinda/kipuka. `.github/workflows/publish.yml` builds
+  amd64 and arm64 on native GitHub runners and pushes a multi-arch manifest to
+  `:latest` (default branch), `:<commit sha>` and release tags, plus
+  `:latest-<arch>` aliases. 🟡 It is gated on the `QUAY_USERNAME`/`QUAY_PASSWORD`
+  repository secrets and has not yet published. GitLab's `container-publish` has
+  never run (no `shell` runner — see `docs/ci-gitlab.md`), so the images on quay
+  today were pushed by hand and `:latest-arm64` is broken (exits with
+  `libgssapi_krb5.so.2` missing; it matches no commit here, since every revision
+  of `Containerfile` copies that library and CI runs `kipuka --version` inside the
+  built image). Until the first publication, build from `Containerfile` via
+  `compose.dev.yaml` rather than pulling. Keep the quay credentials in exactly one
+  CI system: a single-platform push to `:latest` would replace the manifest.
 - API docs: kipuka.dev (GitLab Pages, cargo doc)
 - CI/CD: GitLab CI (see `.gitlab-ci.yml`)
 

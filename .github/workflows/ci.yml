@@ -104,6 +104,11 @@ jobs:
       - name: Run cargo-deny
         run: cargo deny --locked check licenses sources bans
 
+  # Both architectures build on native runners; GitHub provides arm64 runners
+  # to public repositories, so no emulation or cross-build is involved. These
+  # exercise the same Containerfile that .github/workflows/publish.yml ships,
+  # and the arm64 job is what establishes that the hummingbird builder and
+  # core-runtime base images carry arm64 manifests at all.
   container:
     name: Container build and smoke test
     runs-on: ubuntu-latest
@@ -114,3 +119,19 @@ jobs:
         run: docker build --tag kipuka:ci --file Containerfile .
       - name: Verify runtime libraries and entrypoint
         run: docker run --rm --network none kipuka:ci --version
+
+  container-arm64:
+    name: Container build and smoke test (arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build without publishing
+        run: docker build --tag kipuka:ci-arm64 --file Containerfile .
+      - name: Confirm the image really is arm64
+        run: |
+          arch=$(docker image inspect kipuka:ci-arm64 --format '{{.Architecture}}')
+          echo "image architecture: $arch"
+          test "$arch" = "arm64"
+      - name: Verify runtime libraries and entrypoint
+        run: docker run --rm --network none kipuka:ci-arm64 --version

@@ -39,6 +39,19 @@ and has no such tag; publication remains blocked until an administrator provides
 a working shell runner with Podman. It is excluded entirely from verification
 branches, merge requests, schedules, and manually started pipelines.
 
+Because that runner has never existed, no image on `quay.io/czinda/kipuka` was
+produced by a pipeline; every one was pushed by hand. That is the origin of the
+`:latest-arm64` tag, which no commit in this repository can account for — every
+revision of `Containerfile` copies `libgssapi_krb5` into the runtime stage, yet
+the published arm64 image exits with that library missing. Multi-architecture
+publication therefore moved to `.github/workflows/publish.yml`, which builds
+amd64 and arm64 on native GitHub runners (free to public repositories, so no
+emulation, cross-build, or runner administration is required) and pushes a
+manifest under `:latest`, `:<commit sha>`, and release tags. Keep the quay
+credentials in exactly one of the two systems: a single-platform push from
+`container-publish` to `:latest` would replace that manifest with an amd64-only
+image.
+
 Only a push pipeline on a protected default branch or protected tag publishes to
 `quay.io/czinda/kipuka`. Configure protected, masked `QUAY_USERNAME` and
 `QUAY_PASSWORD` variables. The default branch publishes the full commit SHA and
