@@ -85,27 +85,44 @@ SERVER_PID=""
 # replaces it with a foreground instance.
 start_server_bg() {
     log "Starting ${PKI_INSTANCE} in the background for the KRA install"
+
+    # Capture the server's own output.  Interleaved with the rest of
+    # compose's log it is easy to lose, and reporting only "exited while
+    # starting" throws away the one thing needed to tell a bad argument
+    # from a missing runuser, an unusable NSS database or a port clash.
+    # The log is echoed on failure and its path is always named.
+    local runlog="${SERVER_LOG:-/tmp/pki-server-run.log}"
+    : > "${runlog}"
+
     # `pki-server run` takes the instance as a positional argument; -i is
     # rejected ("run: error: unrecognized arguments: -i").  Other
     # subcommands, such as cert-export, do take -i.
-    pki-server run "${PKI_INSTANCE}" &
+    pki-server run "${PKI_INSTANCE}" >>"${runlog}" 2>&1 &
     SERVER_PID=$!
 
     local status_url="https://localhost:${HTTPS_PORT}/ca/admin/ca/getStatus"
     for _ in $(seq 1 "${PKI_STARTUP_TIMEOUT:-180}"); do
         if ! kill -0 "${SERVER_PID}" 2>/dev/null; then
             SERVER_PID=""
+            printf '\n[dogtag] ---- pki-server run output (%s) ----\n' \
+                "${runlog}" >&2
+            sed 's/^/  | /' "${runlog}" >&2
+            printf '[dogtag] ---- end of output ----\n' >&2
             fail "the PKI server exited while starting"
         fi
         # getStatus answers XML (<Status>running</Status>) by default and
         # JSON when asked; match either.
         if curl -sk --max-time 5 "${status_url}" 2>/dev/null \
             | grep -qi 'running'; then
-            log "CA is answering on ${HTTPS_PORT}"
+            log "CA is answering on ${HTTPS_PORT} (server log: ${runlog})"
             return 0
         fi
         sleep 1
     done
+
+    printf '\n[dogtag] ---- pki-server run output (%s) ----\n' "${runlog}" >&2
+    tail -n 60 "${runlog}" | sed 's/^/  | /' >&2
+    printf '[dogtag] ---- end of output ----\n' >&2
     fail "the CA did not come up on port ${HTTPS_PORT}"
 }
 
