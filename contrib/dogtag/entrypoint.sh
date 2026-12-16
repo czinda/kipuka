@@ -75,6 +75,14 @@ SHARED_DIR="${SHARED_DIR:-/shared}"
 DS_INSTANCE="localhost"
 DS_PORT=389
 
+# The CA's SSL server certificate is issued for this name and the KRA
+# reaches the security domain by it, so the two cannot be allowed to
+# drift: joining over "localhost" failed verification against a
+# CN=dogtag-ca certificate ("certificate is not valid for 'localhost'").
+# compose.dogtag.yaml sets the container's hostname to dogtag-ca, which
+# is also the name kipuka uses in [dogtag].ca_url.
+CA_HOSTNAME="${PKI_CA_HOSTNAME:-$(hostname)}"
+
 log() { printf '\n[dogtag] %s\n' "$*"; }
 fail() { printf '\n[dogtag] ERROR: %s\n' "$*" >&2; exit 1; }
 
@@ -281,8 +289,11 @@ pki_admin_password = ${ADMIN_PW}
 pki_client_database_password = ${CLIENT_PW}
 pki_client_pkcs12_password = ${CLIENT_PW}
 
-pki_ds_hostname = localhost
-pki_ds_ldap_port = ${DS_PORT}
+# pki_ds_hostname/pki_ds_ldap_port are deprecated and were being
+# ignored: pkispawn logged "Connecting to LDAP server at
+# ldap://dogtag-ca:389" while they said localhost, so the value came
+# from the pki_ds_url default, not from here.
+pki_ds_url = ldap://${CA_HOSTNAME}:${DS_PORT}
 pki_ds_password = ${DS_PW}
 pki_ds_bind_dn = cn=Directory Manager
 pki_ds_base_dn = dc=ca,dc=kipuka,dc=test
@@ -319,7 +330,7 @@ pki_audit_signing_nickname = ca_audit_signing
 pki_audit_signing_subject_dn = CN=Kipuka Test CA Audit Signing,O=Kipuka Test,C=US
 
 pki_subsystem_subject_dn = CN=Kipuka Test CA Subsystem,O=Kipuka Test,C=US
-pki_sslserver_subject_dn = CN=dogtag-ca,O=Kipuka Test,C=US
+pki_sslserver_subject_dn = CN=${CA_HOSTNAME},O=Kipuka Test,C=US
 EOF
     pkispawn -s CA -f /tmp/ca.cfg -v || fail "pkispawn CA failed"
     rm -f /tmp/ca.cfg
@@ -347,15 +358,18 @@ pki_admin_password = ${ADMIN_PW}
 pki_client_database_password = ${CLIENT_PW}
 pki_client_pkcs12_password = ${CLIENT_PW}
 
-pki_ds_hostname = localhost
-pki_ds_ldap_port = ${DS_PORT}
+# pki_ds_hostname/pki_ds_ldap_port are deprecated and were being
+# ignored: pkispawn logged "Connecting to LDAP server at
+# ldap://dogtag-ca:389" while they said localhost, so the value came
+# from the pki_ds_url default, not from here.
+pki_ds_url = ldap://${CA_HOSTNAME}:${DS_PORT}
 pki_ds_password = ${DS_PW}
 pki_ds_bind_dn = cn=Directory Manager
 pki_ds_base_dn = dc=kra,dc=kipuka,dc=test
 pki_ds_create_new_db = True
 pki_ds_remove_data = True
 
-pki_security_domain_hostname = localhost
+pki_security_domain_hostname = ${CA_HOSTNAME}
 pki_security_domain_https_port = ${HTTPS_PORT}
 pki_security_domain_password = ${ADMIN_PW}
 
