@@ -60,6 +60,12 @@ Deployment controls and independent interoperability evidence remain necessary.
   accepted everywhere. See the per-clause table in
   [compliance/cab-forum.md](compliance/cab-forum.md).
 
+* The synta dependency is pinned to the head of an **unmerged feature branch**
+  (`feature/synta-cmc`), because `synta-cmc` exists nowhere on synta's default
+  branch. CMC, CMS-EST and the RFC 5272 builders all rest on it. The pin cannot
+  be moved forward to a merged revision without removing that crate. See
+  issue #59.
+
 Tests with ignored bodies or source-only assertions are development aids, not
 end-to-end protocol certification. Hardware PKCS#11 and live remote database /
 Dogtag integration require their respective environments.

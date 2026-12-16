@@ -111,7 +111,7 @@ described working code as absent.
 
 ### Not wired / partial today
 Authoritative list: **[docs/capabilities.md](docs/capabilities.md)**. Summarised here
-only so a reader of this file is not misled. **Nine issues are open**, and these are
+only so a reader of this file is not misled. **Ten issues are open**, and these are
 all of them:
 
 - **Software PQC issuance** (#13) — HSM-backed is reachable now that mechanisms are
@@ -140,6 +140,10 @@ all of them:
   verify the tamper-evidence.
 - **EST-coaps handshake test** (#9) — DTLS is implemented and mandatory, with no
   plaintext datapath; nothing tests the handshake.
+- **The synta pin is on an unmerged feature branch** (#59) — `synta-cmc` exists
+  nowhere on synta's `main`, so the pin cannot move forward without dropping the
+  crate that CMC, CMS-EST and the RFC 5272 builders rest on. Not a functional
+  gap; a provenance one. `Cargo.toml` now says so at the pin.
 
 Closed since that audit, each verified against this tree rather than against the
 audit's description of it: server-side key generation (#17) and CMS-EST routes (#10),
@@ -150,7 +154,7 @@ over CoAP (#18), OCSP stapling (#12), CMP genm info types (#15), CRMF on `/fullc
 rotation (#49), CMP authorization (#50), FreeIPA config parse (#51).
 
 **Issue numbers**: the repository's issues are **#5–#24**, **#49–#51** and
-**#55–#58**; all but the nine listed above are closed. Anything outside those ranges
+**#55–#59**; all but the ten listed above are closed. Anything outside those ranges
 is a pull request — GitHub numbers issues and pull requests from one sequence, so #3,
 #4, #25 and #26 look like issues and are not. `docs/issues.json` is the committed
 snapshot and `tests/capability_claims.rs` checks every cited number against it, and

@@ -21,6 +21,10 @@ repository = "https://github.com/czinda/kipuka"
 
 [workspace.dependencies]
 # ASN.1 / X.509 / CMS (Synta)
+# These five pin synta at the head of its UNMERGED `feature/synta-cmc` branch,
+# not at anything on synta's `main`.  `synta-cmc` exists only on that branch —
+# repointing these at `main` or a tag removes the crate that /fullcmc, the
+# CMS-EST routes and the RFC 5272 builders are built on.  See issue #59.
 synta = { git = "https://github.com/czinda/synta.git", rev = "1fbba09dd92fdd37ac87426c0cac202c36bd55fe" }
 synta-certificate = { git = "https://github.com/czinda/synta.git", rev = "1fbba09dd92fdd37ac87426c0cac202c36bd55fe", features = ["openssl"] }
 synta-x509-verification = { git = "https://github.com/czinda/synta.git", rev = "1fbba09dd92fdd37ac87426c0cac202c36bd55fe" }
