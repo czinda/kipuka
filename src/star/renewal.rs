@@ -250,7 +250,7 @@ async fn persist_renewal(
     audit: &AuditState,
 ) -> Result<(), crate::error::KipukaError> {
     let mut tx = db.begin().await?;
-    let sql = if cert.not_after.timestamp() >= order.lifetime_end.timestamp() {
+    let sql = if cert.not_after.unix_timestamp() >= order.lifetime_end.unix_timestamp() {
         "UPDATE star_orders SET current_renewals = ?, status = 'completed' WHERE id = ? AND current_renewals = ? AND status = 'active'"
     } else {
         "UPDATE star_orders SET current_renewals = ?, status = 'active' WHERE id = ? AND current_renewals = ? AND status = 'active'"
@@ -267,12 +267,12 @@ async fn persist_renewal(
     sqlx::query(crate::db::pg_sql(
         "INSERT INTO star_certificates (star_order_id, serial_number, certificate_der, not_before, not_after, renewal_number) VALUES (?, ?, ?, ?, ?, ?)"))
         .bind(&order.id).bind(&cert.serial_number).bind(&cert.certificate_der)
-        .bind(cert.not_before.to_rfc3339()).bind(cert.not_after.to_rfc3339())
+        .bind(crate::timestamp::rfc3339(cert.not_before)).bind(crate::timestamp::rfc3339(cert.not_after))
         .bind(cert.renewal_number as i64).execute(&mut *tx).await?;
     sqlx::query(crate::db::pg_sql(
         "INSERT INTO certificates (serial, subject_dn, issuer_dn, not_before, not_after, der_encoded, ca_id, profile, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active')"))
         .bind(&cert.serial_number).bind(&order.subject_dn).bind(issuer_dn)
-        .bind(cert.not_before.to_rfc3339()).bind(cert.not_after.to_rfc3339())
+        .bind(crate::timestamp::rfc3339(cert.not_before)).bind(crate::timestamp::rfc3339(cert.not_after))
         .bind(&cert.certificate_der).bind(&order.ca_id).bind(profile_name)
         .execute(&mut *tx).await?;
     crate::audit::record_issuance_in_transaction(

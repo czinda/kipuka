@@ -1,7 +1,25 @@
-## Unreleased — operational remediation
+# Changelog
 
-- Pin Synta to a reviewed Git revision and remove mandatory sibling patches;
-  upgrade h2 to 0.4.16 and stop blanket advisory suppression in CI.
+All notable changes to kipuka are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.3.0] - 2026-12-16
+
+### Changed
+
+- Replace unmaintained chrono and rustls-pemfile with time and the PEM readers
+  in rustls-pki-types. Rust callers now use `time::OffsetDateTime` for timestamp
+  fields. Stored timestamps remain RFC 3339 text with no schema migration.
+- Pin Synta 0.5.2 from Fedora Forge and use native-ossl 0.4.0. The build no
+  longer requires a sibling Synta checkout. Keep support for existing CMC
+  requests with legacy PKCS#10 encoding.
+- Raise the minimum supported Rust version to 1.95 and add a macOS build
+  helper for Homebrew OpenSSL 3.
+- Upgrade h2 and remove blanket advisory suppression in CI.
 - Share the primary in-memory SQLite pool and use one owned write transaction.
 - Restore STAR orders, retain authorized renewal policy, enforce second-level
   validity/order expiry, and atomically persist renewal inventory and progress.
@@ -14,14 +32,7 @@
   (ML-DSA level, classical algorithm) pair generates the algorithm it names,
   and settle RSA composites as RSASSA-PSS only.
 
-# Changelog
-
-All notable changes to kipuka are documented in this file.
-
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-
-## [Unreleased]
+## [0.2.0] - 2026-07-07
 
 ### Added
 
@@ -402,4 +413,6 @@ Additional compliance:
 - TLS 1.2+ enforcement with FIPS-approved cipher suites only
 - Audit write failures cause operation to fail (fail-closed, not fail-open)
 
-[Unreleased]: https://codeberg.org/czinda/kipuka
+[Unreleased]: https://github.com/czinda/kipuka/compare/v0.3.0...main
+[0.3.0]: https://github.com/czinda/kipuka/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/czinda/kipuka/releases/tag/v0.2.0

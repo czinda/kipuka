@@ -484,7 +484,7 @@ async fn fetch_and_check_crl(
     {
         return Err("CRL issuer name does not match certificate issuer".into());
     }
-    let now = chrono::Utc::now();
+    let now = time::OffsetDateTime::now_utc();
     let this_update = super::certificate::time(&crl.tbs_cert_list.this_update)?;
     let next_update = crl
         .tbs_cert_list

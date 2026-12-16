@@ -68,13 +68,11 @@ async fn provision_otp(
 }
 
 fn far_future() -> String {
-    (chrono::Utc::now() + chrono::Duration::hours(1))
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    kipuka::timestamp::millis(time::OffsetDateTime::now_utc() + time::Duration::hours(1))
 }
 
 fn already_expired() -> String {
-    (chrono::Utc::now() - chrono::Duration::hours(1))
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    kipuka::timestamp::millis(time::OffsetDateTime::now_utc() - time::Duration::hours(1))
 }
 
 /// Present `entity_id:token` as HTTP Basic credentials, as an EST client does.

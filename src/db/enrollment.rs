@@ -90,7 +90,7 @@ pub async fn record_server_generated_key(
     archival: &KeyArchival,
 ) -> Result<(), KipukaError> {
     let csr_hash = hex::encode(Sha256::digest(csr_der));
-    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let now = crate::timestamp::seconds(time::OffsetDateTime::now_utc());
 
     sqlx::query(crate::db::pg_sql(
         "INSERT INTO enrollment_requests \

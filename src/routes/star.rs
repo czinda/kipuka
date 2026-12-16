@@ -160,7 +160,13 @@ pub async fn post_star_order(
             .unwrap_or(ca.validity_days)
             .min(crate::ca::issue::cab_forum_max_validity_days()),
         max_validity_seconds: Some(renewal_interval_secs),
-        max_not_after: Some(chrono::Utc::now() + chrono::Duration::days(i64::from(lifetime_days))),
+        max_not_after: Some(
+            time::OffsetDateTime::now_utc()
+                .checked_add(time::Duration::days(i64::from(lifetime_days)))
+                .ok_or_else(|| {
+                    KipukaError::BadRequest("STAR lifetime exceeds timestamp range".into())
+                })?,
+        ),
         ..Default::default()
     };
     crate::audit::record_checked(
@@ -220,7 +226,7 @@ pub async fn post_star_order(
         .bind(&order.key_type)
         .bind(&order.profile)
         .bind(renewal_interval_secs as i64)
-        .bind(order.lifetime_end.to_rfc3339())
+        .bind(crate::timestamp::rfc3339(order.lifetime_end))
         .bind(order.max_renewals as i64)
         .bind(identity)
         .bind(ca_id)
@@ -237,8 +243,8 @@ pub async fn post_star_order(
         .bind(&order_id)
         .bind(&first_cert.serial_number)
         .bind(&first_cert.certificate_der)
-        .bind(first_cert.not_before.to_rfc3339())
-        .bind(first_cert.not_after.to_rfc3339())
+        .bind(crate::timestamp::rfc3339(first_cert.not_before))
+        .bind(crate::timestamp::rfc3339(first_cert.not_after))
         .bind(first_cert.renewal_number as i64)
         .execute(&mut *tx)
         .await?;
@@ -410,7 +416,7 @@ pub async fn delete_star_order(
     sqlx::query(crate::db::pg_sql(
         "UPDATE star_orders SET status = 'cancelled', cancelled_at = ? WHERE id = ?",
     ))
-    .bind(chrono::Utc::now().to_rfc3339())
+    .bind(crate::timestamp::rfc3339(time::OffsetDateTime::now_utc()))
     .bind(&order_id)
     .execute(&state.db)
     .await?;

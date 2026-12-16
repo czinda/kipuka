@@ -1,7 +1,7 @@
 %global crate kipuka
 
 Name:           %{crate}
-Version:        0.2.0
+Version:        0.3.0
 Release:        1%{?dist}
 Summary:        EST/CMP/CMC enrollment server with Multi-CA HA and HSM support
 
@@ -85,6 +85,10 @@ getent passwd %{crate} >/dev/null || \
 %dir %attr(0750,%{crate},%{crate}) %{_localstatedir}/log/%{crate}
 
 %changelog
+* Wed Dec 16 2026 Chris Zinda <czinda@redhat.com> - 0.3.0-1
+- Adopt Fedora Synta 0.5.2, time and rustls-pki-types
+- Update enrollment, renewal, audit and HA handling
+
 * Sun Jul 06 2026 Chris Zinda <czinda@redhat.com> - 0.1.0-1
 - Initial package for Fedora COPR
 - EST/CMP/CMC/STAR/CoAP enrollment server

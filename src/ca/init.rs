@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
+use rustls::pki_types::{CertificateDer, pem::PemObject};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tracing::{debug, info, warn};
@@ -134,7 +135,7 @@ fn load_cert_chain(path: &Path) -> Result<Vec<Vec<u8>>, CaInitError> {
         source: e,
     })?;
 
-    let certs: Vec<Vec<u8>> = rustls_pemfile::certs(&mut &pem_data[..])
+    let certs: Vec<Vec<u8>> = CertificateDer::pem_slice_iter(&pem_data)
         .filter_map(|r| r.ok())
         .map(|c| c.to_vec())
         .collect();

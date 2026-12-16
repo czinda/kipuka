@@ -1,23 +1,25 @@
 //! Shared certificate lifecycle and issuer checks.
-use chrono::{DateTime, Utc};
+use rustls::pki_types::{CertificateDer, pem::PemObject};
 use synta_certificate::{Certificate, SignatureVerifier};
+use time::{Date, OffsetDateTime};
 
-pub(crate) fn time(t: &synta_certificate::Time) -> Result<DateTime<Utc>, String> {
+pub(crate) fn time(t: &synta_certificate::Time) -> Result<OffsetDateTime, String> {
     let (y, m, d, h, n, s) = match t {
         synta_certificate::Time::UtcTime(t) => (t.year, t.month, t.day, t.hour, t.minute, t.second),
         synta_certificate::Time::GeneralTime(t) => {
             (t.year, t.month, t.day, t.hour, t.minute, t.second)
         }
     };
-    chrono::NaiveDate::from_ymd_opt(y.into(), m.into(), d.into())
-        .and_then(|d| d.and_hms_opt(h.into(), n.into(), s.into()))
-        .map(|d| d.and_utc())
-        .ok_or_else(|| "invalid certificate time".into())
+    m.try_into()
+        .and_then(|month| Date::from_calendar_date(y.into(), month, d))
+        .and_then(|date| date.with_hms(h, n, s))
+        .map(|dt| dt.assume_utc())
+        .map_err(|e| format!("invalid certificate time: {e}"))
 }
 pub(crate) fn valid_now(der: &[u8]) -> Result<(), String> {
     let cert = Certificate::from_der(der).map_err(|e| e.to_string())?;
     let v = &cert.tbs_certificate.validity;
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     if now < time(&v.not_before)? || now > time(&v.not_after)? {
         return Err("certificate outside validity period".into());
     }
@@ -61,9 +63,8 @@ pub(crate) fn issuer_for(der: &[u8], app: &crate::state::AppState) -> Result<Vec
             continue;
         }
         if let Ok(bytes) = std::fs::read(path) {
-            let mut reader = std::io::BufReader::new(bytes.as_slice());
             candidates.extend(
-                rustls_pemfile::certs(&mut reader)
+                CertificateDer::pem_slice_iter(&bytes)
                     .filter_map(Result::ok)
                     .map(|c| c.to_vec()),
             );

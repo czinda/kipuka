@@ -299,7 +299,7 @@ pub async fn revoke_cert(
     }
 
     // Update the certificate status to 'revoked' in the database.
-    let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let now = crate::timestamp::seconds(time::OffsetDateTime::now_utc());
     let result = match sqlx::query(crate::db::pg_sql(
         "UPDATE certificates SET status = 'revoked', \
                     revocation_reason = ?, revocation_time = ? \

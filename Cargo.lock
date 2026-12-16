@@ -18,15 +18,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
-name = "android_system_properties"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "819e7219dbd41043ac279b19830f2efc897156490d7fd6ea916720117ee66311"
-dependencies = [
- "libc",
-]
-
-[[package]]
 name = "anstream"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -303,20 +294,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "chrono"
-version = "0.4.45"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
-dependencies = [
- "iana-time-zone",
- "js-sys",
- "num-traits",
- "serde",
- "wasm-bindgen",
- "windows-link",
-]
-
-[[package]]
 name = "clang-sys"
 version = "1.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -557,6 +534,9 @@ name = "deranged"
 version = "0.5.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7cd812cc2bc1d69d4764bd80df88b4317eaef9e773c75226407d9bc0876b211c"
+dependencies = [
+ "serde_core",
+]
 
 [[package]]
 name = "digest"
@@ -637,7 +617,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1084,30 +1064,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "iana-time-zone"
-version = "0.1.65"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e31bc9ad994ba00e440a8aa5c9ef0ec67d5cb5e5cb0cc7f8b744a35b389cc470"
-dependencies = [
- "android_system_properties",
- "core-foundation-sys",
- "iana-time-zone-haiku",
- "js-sys",
- "log",
- "wasm-bindgen",
- "windows-core",
-]
-
-[[package]]
-name = "iana-time-zone-haiku"
-version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f31827a206f56af32e590ba56d5d2d085f558508192593743f16b2306495269f"
-dependencies = [
- "cc",
-]
-
-[[package]]
 name = "icu_collections"
 version = "2.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1262,14 +1218,13 @@ dependencies = [
 
 [[package]]
 name = "kipuka"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "axum",
  "axum-extra",
  "base64 0.23.1",
  "bytes",
- "chrono",
  "clap",
  "dashmap",
  "hex",
@@ -1292,7 +1247,6 @@ dependencies = [
  "rpassword",
  "rustls",
  "rustls-native-ossl",
- "rustls-pemfile",
  "serde",
  "serde_json",
  "sha2",
@@ -1305,6 +1259,7 @@ dependencies = [
  "synta-x509-verification",
  "tempfile",
  "thiserror",
+ "time",
  "tokio",
  "tokio-rustls",
  "toml",
@@ -1319,7 +1274,7 @@ dependencies = [
 
 [[package]]
 name = "kipuka-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.23.1",
  "clap",
@@ -1333,7 +1288,7 @@ dependencies = [
 
 [[package]]
 name = "kipuka-coap"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "foreign-types",
@@ -1348,7 +1303,7 @@ dependencies = [
 
 [[package]]
 name = "kipuka-dogtag"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.23.1",
  "openssl",
@@ -1367,7 +1322,7 @@ dependencies = [
 
 [[package]]
 name = "kipuka-est"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -1379,7 +1334,7 @@ dependencies = [
 
 [[package]]
 name = "kipuka-hsm"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cryptoki",
  "hex",
@@ -1396,7 +1351,7 @@ dependencies = [
 
 [[package]]
 name = "kipuka-keygen"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "cryptoki",
@@ -1410,10 +1365,9 @@ dependencies = [
 
 [[package]]
 name = "kipuka-otp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.23.1",
- "chrono",
  "hex",
  "hmac",
  "parking_lot 0.13.0",
@@ -1422,6 +1376,7 @@ dependencies = [
  "sha2",
  "sqlx",
  "thiserror",
+ "time",
  "tokio",
  "tracing",
  "uuid",
@@ -1429,11 +1384,10 @@ dependencies = [
 
 [[package]]
 name = "kipuka-util"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.23.1",
  "rustls",
- "rustls-pemfile",
  "serde",
  "synta-certificate",
  "thiserror",
@@ -1613,9 +1567,9 @@ dependencies = [
 
 [[package]]
 name = "native-ossl"
-version = "0.1.13"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1810ac05eef1d1f8a576d441fb9572e702126fe686c625933ddb3b61608e1aa8"
+checksum = "ebfe1af557dac921b1d5917ff934ee0e8f720780ab0937a6e47a3af78bb7b0ed"
 dependencies = [
  "log",
  "native-ossl-sys",
@@ -1623,9 +1577,9 @@ dependencies = [
 
 [[package]]
 name = "native-ossl-sys"
-version = "0.1.13"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe7b6aaeafa99bcdcf955c987897fec22e5d08c6c7d055800ff37c84e5d44b58"
+checksum = "ba384376661b930ee9451860ae12aad19a6009ce195820d1eda8fbfa3d63cb44"
 dependencies = [
  "bindgen",
  "pkg-config",
@@ -1664,7 +1618,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2045,7 +1999,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2065,22 +2019,14 @@ dependencies = [
 
 [[package]]
 name = "rustls-native-ossl"
-version = "0.1.13"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "62cfa3879dc6bd19f7fe5e2e600500508c7b886065ab6731ffadef12359241da"
+checksum = "068c25d643090844168731327ac547b094d2d113c1da740309d53a17dd3c5073"
 dependencies = [
  "log",
  "native-ossl",
+ "native-ossl-sys",
  "rustls",
- "rustls-pki-types",
-]
-
-[[package]]
-name = "rustls-pemfile"
-version = "2.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dce314e5fee3f39953d46bb63bb8a46d40c2f8fb7cc5a3b6cab2bde9721d6e50"
-dependencies = [
  "rustls-pki-types",
 ]
 
@@ -2358,7 +2304,6 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "cfg-if",
- "chrono",
  "crc",
  "crossbeam-queue",
  "either",
@@ -2378,6 +2323,7 @@ dependencies = [
  "sha2",
  "smallvec",
  "thiserror",
+ "time",
  "tokio",
  "tokio-stream",
  "tracing",
@@ -2432,7 +2378,6 @@ dependencies = [
  "bitflags",
  "byteorder",
  "bytes",
- "chrono",
  "crc",
  "digest 0.11.3",
  "dotenvy",
@@ -2447,6 +2392,7 @@ dependencies = [
  "sha2",
  "sqlx-core",
  "thiserror",
+ "time",
  "tracing",
 ]
 
@@ -2460,7 +2406,6 @@ dependencies = [
  "base64 0.22.1",
  "bitflags",
  "byteorder",
- "chrono",
  "crc",
  "dotenvy",
  "etcetera",
@@ -2482,6 +2427,7 @@ dependencies = [
  "sqlx-core",
  "stringprep",
  "thiserror",
+ "time",
  "tracing",
  "whoami",
 ]
@@ -2493,7 +2439,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "88b6b78a34ddcb1db4046d462db8f79cee811019d7297b99fca8fac5de26672e"
 dependencies = [
  "atoi",
- "chrono",
  "flume",
  "form_urlencoded",
  "futures-channel",
@@ -2507,6 +2452,7 @@ dependencies = [
  "serde",
  "sqlx-core",
  "thiserror",
+ "time",
  "tracing",
  "url",
 ]
@@ -2584,8 +2530,8 @@ dependencies = [
 
 [[package]]
 name = "synta"
-version = "0.2.6"
-source = "git+https://github.com/czinda/synta.git?rev=1fbba09dd92fdd37ac87426c0cac202c36bd55fe#1fbba09dd92fdd37ac87426c0cac202c36bd55fe"
+version = "0.5.2"
+source = "git+https://forge.fedoraproject.org/freeipa/synta.git?rev=0a1d4bcc380bb0ed4b075b58796ecf61664c3967#0a1d4bcc380bb0ed4b075b58796ecf61664c3967"
 dependencies = [
  "smallvec",
  "synta-derive",
@@ -2593,8 +2539,8 @@ dependencies = [
 
 [[package]]
 name = "synta-certificate"
-version = "0.2.6"
-source = "git+https://github.com/czinda/synta.git?rev=1fbba09dd92fdd37ac87426c0cac202c36bd55fe#1fbba09dd92fdd37ac87426c0cac202c36bd55fe"
+version = "0.5.2"
+source = "git+https://forge.fedoraproject.org/freeipa/synta.git?rev=0a1d4bcc380bb0ed4b075b58796ecf61664c3967#0a1d4bcc380bb0ed4b075b58796ecf61664c3967"
 dependencies = [
  "cryptoki",
  "log",
@@ -2606,22 +2552,24 @@ dependencies = [
 
 [[package]]
 name = "synta-cmc"
-version = "0.2.6"
-source = "git+https://github.com/czinda/synta.git?rev=1fbba09dd92fdd37ac87426c0cac202c36bd55fe#1fbba09dd92fdd37ac87426c0cac202c36bd55fe"
+version = "0.5.2"
+source = "git+https://forge.fedoraproject.org/freeipa/synta.git?rev=0a1d4bcc380bb0ed4b075b58796ecf61664c3967#0a1d4bcc380bb0ed4b075b58796ecf61664c3967"
 dependencies = [
  "synta",
  "synta-certificate",
+ "synta-codegen",
+ "synta-derive",
 ]
 
 [[package]]
 name = "synta-codegen"
-version = "0.2.6"
-source = "git+https://github.com/czinda/synta.git?rev=1fbba09dd92fdd37ac87426c0cac202c36bd55fe#1fbba09dd92fdd37ac87426c0cac202c36bd55fe"
+version = "0.5.2"
+source = "git+https://forge.fedoraproject.org/freeipa/synta.git?rev=0a1d4bcc380bb0ed4b075b58796ecf61664c3967#0a1d4bcc380bb0ed4b075b58796ecf61664c3967"
 
 [[package]]
 name = "synta-derive"
-version = "0.2.6"
-source = "git+https://github.com/czinda/synta.git?rev=1fbba09dd92fdd37ac87426c0cac202c36bd55fe#1fbba09dd92fdd37ac87426c0cac202c36bd55fe"
+version = "0.5.2"
+source = "git+https://forge.fedoraproject.org/freeipa/synta.git?rev=0a1d4bcc380bb0ed4b075b58796ecf61664c3967#0a1d4bcc380bb0ed4b075b58796ecf61664c3967"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2630,8 +2578,8 @@ dependencies = [
 
 [[package]]
 name = "synta-krb5"
-version = "0.2.6"
-source = "git+https://github.com/czinda/synta.git?rev=1fbba09dd92fdd37ac87426c0cac202c36bd55fe#1fbba09dd92fdd37ac87426c0cac202c36bd55fe"
+version = "0.5.2"
+source = "git+https://forge.fedoraproject.org/freeipa/synta.git?rev=0a1d4bcc380bb0ed4b075b58796ecf61664c3967#0a1d4bcc380bb0ed4b075b58796ecf61664c3967"
 dependencies = [
  "synta",
  "synta-codegen",
@@ -2640,10 +2588,9 @@ dependencies = [
 
 [[package]]
 name = "synta-x509-verification"
-version = "0.2.6"
-source = "git+https://github.com/czinda/synta.git?rev=1fbba09dd92fdd37ac87426c0cac202c36bd55fe#1fbba09dd92fdd37ac87426c0cac202c36bd55fe"
+version = "0.5.2"
+source = "git+https://forge.fedoraproject.org/freeipa/synta.git?rev=0a1d4bcc380bb0ed4b075b58796ecf61664c3967#0a1d4bcc380bb0ed4b075b58796ecf61664c3967"
 dependencies = [
- "openssl",
  "synta",
  "synta-certificate",
 ]
@@ -2679,7 +2626,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3224,41 +3171,6 @@ dependencies = [
  "libredox",
  "objc2-system-configuration",
  "web-sys",
-]
-
-[[package]]
-name = "windows-core"
-version = "0.62.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b8e83a14d34d0623b51dce9581199302a221863196a1dde71a7663a4c2be9deb"
-dependencies = [
- "windows-implement",
- "windows-interface",
- "windows-link",
- "windows-result",
- "windows-strings",
-]
-
-[[package]]
-name = "windows-implement"
-version = "0.60.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "053e2e040ab57b9dc951b72c264860db7eb3b0200ba345b4e4c3b14f67855ddf"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.118",
-]
-
-[[package]]
-name = "windows-interface"
-version = "0.59.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f316c4a2570ba26bbec722032c4099d8c8bc095efccdc15688708623367e358"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.118",
 ]
 
 [[package]]

@@ -10,7 +10,6 @@ description = "Shared utilities for TLS, authentication, and network listeners"
 tokio.workspace = true
 rustls.workspace = true
 tokio-rustls.workspace = true
-rustls-pemfile.workspace = true
 synta-certificate.workspace = true
 tracing.workspace = true
 thiserror.workspace = true

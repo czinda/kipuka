@@ -18,7 +18,7 @@ This project includes or depends on the following third-party software:
 ### Synta (ASN.1/X.509/CMS library)
 - Copyright: Alexander Bokovoy and contributors
 - License: Apache-2.0 OR MIT
-- Source: https://codeberg.org/abbra/synta
+- Source: https://forge.fedoraproject.org/freeipa/synta
 
 ### Rust crates
 This project depends on various Rust crates from crates.io, each with their
@@ -27,10 +27,11 @@ own license. Key dependencies include:
 - axum, tower, hyper (MIT)
 - tokio (MIT)
 - rustls (Apache-2.0 OR ISC OR MIT)
+- rustls-pki-types (MIT OR Apache-2.0)
 - sqlx (Apache-2.0 OR MIT)
 - serde, serde_json (Apache-2.0 OR MIT)
 - cryptoki (Apache-2.0)
-- chrono (Apache-2.0 OR MIT)
+- time (Apache-2.0 OR MIT)
 - clap (Apache-2.0 OR MIT)
 - tracing, tracing-subscriber (MIT)
 - thiserror, anyhow (Apache-2.0 OR MIT)

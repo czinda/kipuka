@@ -6,11 +6,11 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use chrono::{DateTime, Duration, Utc};
 use rand::TryRng;
 use rand::rngs::SysRng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use time::{Duration, OffsetDateTime};
 use tracing::debug;
 use uuid::Uuid;
 
@@ -49,9 +49,11 @@ pub struct OtpMetadata {
     /// Enrollment profile to apply when this OTP is consumed.
     pub profile: String,
     /// Timestamp when the OTP was created.
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "crate::timestamp")]
+    pub created_at: OffsetDateTime,
     /// Timestamp when the OTP expires.
-    pub expires_at: DateTime<Utc>,
+    #[serde(with = "crate::timestamp")]
+    pub expires_at: OffsetDateTime,
     /// Maximum number of times this OTP may be used.
     pub max_uses: u32,
 }
@@ -128,8 +130,11 @@ impl OtpGenerator {
         let plaintext_token = URL_SAFE_NO_PAD.encode(&raw);
         let token_hash = Sha256::digest(plaintext_token.as_bytes()).to_vec();
 
-        let now = Utc::now();
-        let expires_at = now + Duration::seconds(ttl_seconds);
+        let now = OffsetDateTime::now_utc();
+        let expires_at = now
+            .checked_add(Duration::seconds(ttl_seconds))
+            .filter(|dt| (0..=9999).contains(&dt.year()))
+            .ok_or_else(|| OtpError::GenerationError("TTL exceeds timestamp range".into()))?;
 
         let metadata = OtpMetadata {
             id: Uuid::new_v4(),
@@ -183,6 +188,15 @@ mod tests {
             "token too short for 128-bit entropy"
         );
         assert_eq!(otp.token_hash.len(), 32, "SHA-256 hash should be 32 bytes");
+    }
+
+    #[test]
+    fn rejects_unrepresentable_expiration() {
+        let generator = OtpGenerator::new(OtpGeneratorConfig::default()).unwrap();
+        assert!(matches!(
+            generator.generate_with_options("host.example.com", "test", "default", i64::MAX, 1),
+            Err(OtpError::GenerationError(_))
+        ));
     }
 
     #[test]

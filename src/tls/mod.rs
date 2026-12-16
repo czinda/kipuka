@@ -29,7 +29,7 @@ use std::io::BufReader;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use rustls::sign::CertifiedKey;
 use tokio::sync::RwLock;
 use tokio_rustls::TlsAcceptor;
@@ -152,9 +152,9 @@ impl rustls::server::ResolvesServerCert for SingleCertResolver {
 fn load_cert_chain(path: &str) -> Result<Vec<CertificateDer<'static>>, KipukaError> {
     let file = std::fs::File::open(path)
         .map_err(|e| KipukaError::Tls(format!("cannot open cert file '{path}': {e}")))?;
-    let mut reader = BufReader::new(file);
+    let reader = BufReader::new(file);
 
-    let certs: Vec<CertificateDer<'static>> = rustls_pemfile::certs(&mut reader)
+    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_reader_iter(reader)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| KipukaError::Tls(format!("cannot parse cert file '{path}': {e}")))?;
 
@@ -171,10 +171,12 @@ fn load_cert_chain(path: &str) -> Result<Vec<CertificateDer<'static>>, KipukaErr
 fn load_private_key(path: &str) -> Result<PrivateKeyDer<'static>, KipukaError> {
     let file = std::fs::File::open(path)
         .map_err(|e| KipukaError::Tls(format!("cannot open key file '{path}': {e}")))?;
-    let mut reader = BufReader::new(file);
+    let reader = BufReader::new(file);
 
     // Try all PEM key formats (PKCS#8, PKCS#1 RSA, SEC1 EC)
-    let key = rustls_pemfile::private_key(&mut reader)
+    let key = PrivateKeyDer::pem_reader_iter(reader)
+        .next()
+        .transpose()
         .map_err(|e| KipukaError::Tls(format!("cannot parse key file '{path}': {e}")))?
         .ok_or_else(|| KipukaError::Tls(format!("no private key found in '{path}'")))?;
 
@@ -273,7 +275,7 @@ pub struct StapledOcspResponse {
     ///
     /// Used to determine whether a stale cached response is still
     /// within tolerance for soft-fail serving.
-    pub next_update: Option<chrono::DateTime<chrono::Utc>>,
+    pub next_update: Option<time::OffsetDateTime>,
 }
 
 /// Shared handle to the current stapled OCSP response.
@@ -495,7 +497,7 @@ impl OcspStapler {
 /// Attempts to decode the BasicOCSPResponse and extract the `nextUpdate`
 /// timestamp from the first SingleResponse.  Returns `None` if the
 /// response cannot be parsed or `nextUpdate` is absent.
-fn parse_ocsp_next_update(response_der: &[u8]) -> Option<chrono::DateTime<chrono::Utc>> {
+fn parse_ocsp_next_update(response_der: &[u8]) -> Option<time::OffsetDateTime> {
     use synta::{Decoder, Encoding};
 
     let ocsp_response: synta_certificate::ocsp::OCSPResponse<'_> =
@@ -511,18 +513,7 @@ fn parse_ocsp_next_update(response_der: &[u8]) -> Option<chrono::DateTime<chrono
     let first_response = basic_response.tbs_response_data.responses.first()?;
     let next_update = first_response.next_update.as_ref()?;
 
-    // Convert the GeneralizedTime to chrono::DateTime<Utc>.
-    use chrono::TimeZone;
-    chrono::Utc
-        .with_ymd_and_hms(
-            next_update.year as i32,
-            next_update.month as u32,
-            next_update.day as u32,
-            next_update.hour as u32,
-            next_update.minute as u32,
-            next_update.second as u32,
-        )
-        .single()
+    crate::auth::certificate::time(&synta_certificate::Time::GeneralTime(next_update.clone())).ok()
 }
 
 /// Check whether a DER-encoded certificate contains the TLS Feature
@@ -547,6 +538,34 @@ pub fn has_must_staple_extension(cert_der: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn certificate_chain_preserves_order_and_rejects_malformed_pem() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cert.pem");
+        let path = path.to_str().unwrap();
+        let block =
+            |body| format!("-----BEGIN CERTIFICATE-----\n{body}\n-----END CERTIFICATE-----\n");
+        std::fs::write(path, block("AQ==") + &block("Ag==")).unwrap();
+        let chain = load_cert_chain(path).unwrap();
+        assert_eq!(chain.len(), 2);
+        assert_eq!(chain[0].as_ref(), &[1]);
+        assert_eq!(chain[1].as_ref(), &[2]);
+        std::fs::write(path, block("AQ==") + &block("!!!")).unwrap();
+        assert!(load_cert_chain(path).is_err());
+    }
+
+    #[test]
+    fn private_key_loader_accepts_each_supported_pem_label() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("key.pem");
+        let path = path.to_str().unwrap();
+        for label in ["PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY"] {
+            let pem = format!("-----BEGIN {label}-----\nAQ==\n-----END {label}-----\n");
+            std::fs::write(path, pem).unwrap();
+            assert_eq!(load_private_key(path).unwrap().secret_der(), &[1]);
+        }
+    }
 
     #[test]
     fn protocol_versions_1_2_to_1_3() {

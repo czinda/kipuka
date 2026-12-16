@@ -17,10 +17,10 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use rustls::pki_types::{CertificateDer, pem::PemObject};
 
 use synta_cmc::builder::PKIResponseBuilder;
 use synta_cmc::controls::{extract_sender_nonce, extract_transaction_id};
-use synta_cmc::parser;
 use synta_cmc::status::CMCFailInfo;
 
 use crate::auth::{AuthMethod, EstAuth};
@@ -187,17 +187,16 @@ pub async fn post_fullcmc(
         let pem_data = tokio::fs::read(ts_file).await.map_err(|e| {
             KipukaError::Ca(format!("failed to read CMC truststore {ts_file}: {e}"))
         })?;
-        let certs: Vec<Vec<u8>> =
-            rustls_pemfile::certs(&mut std::io::BufReader::new(&pem_data[..]))
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| {
-                    KipukaError::Ca(format!(
-                        "malformed PEM certificate in CMC truststore {ts_file}: {e}"
-                    ))
-                })?
-                .into_iter()
-                .map(|c| c.to_vec())
-                .collect();
+        let certs: Vec<Vec<u8>> = CertificateDer::pem_slice_iter(&pem_data)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| {
+                KipukaError::Ca(format!(
+                    "malformed PEM certificate in CMC truststore {ts_file}: {e}"
+                ))
+            })?
+            .into_iter()
+            .map(|c| c.to_vec())
+            .collect();
         if certs.is_empty() {
             return Err(KipukaError::Ca(format!(
                 "CMC truststore {ts_file} contains no certificates"
@@ -223,7 +222,7 @@ pub async fn post_fullcmc(
     }
 
     // Step 2: Parse the PKIData to extract controls and certification requests.
-    let pki_data = parser::parse_pki_data(&pki_data_der).map_err(|e| {
+    let pki_data = crate::ca::protocol::parse_cmc_data(&pki_data_der).map_err(|e| {
         tracing::warn!(error = %e, "CMC PKIData parse failed");
         KipukaError::BadRequest("malformed CMC request".into())
     })?;
@@ -317,8 +316,8 @@ pub async fn post_fullcmc(
                             String::from("unknown")
                         }
                     };
-                    let not_before_str = result.not_before.format("%Y-%m-%dT%H:%M:%SZ").to_string();
-                    let not_after_str = result.not_after.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+                    let not_before_str = crate::timestamp::seconds(result.not_before);
+                    let not_after_str = crate::timestamp::seconds(result.not_after);
 
                     match sqlx::query(crate::db::pg_sql(
                         "INSERT INTO certificates (serial, subject_dn, issuer_dn, not_before, not_after, der_encoded, ca_id, profile, status) \
