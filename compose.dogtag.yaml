@@ -49,7 +49,7 @@ services:
         # unset, so an explicitly empty DOGTAG_VERSION= reaches the build
         # and installs whatever the release provides.
         DOGTAG_VERSION: ${DOGTAG_VERSION-11.9.0}
-        FEDORA_RELEASE: ${FEDORA_RELEASE-43}
+        FEDORA_RELEASE: ${FEDORA_RELEASE-46}
     image: localhost/dogtag-ca:dev
     container_name: kipuka-dogtag-ca
     profiles: [dogtag]

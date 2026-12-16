@@ -28,12 +28,12 @@
 # version that the entrypoint's workarounds were never checked against.
 #
 # To find which release carries a version:
-#   podman run --rm quay.io/fedora/fedora:43 \
+#   podman run --rm quay.io/fedora/fedora:46 \
 #       dnf -q list --showduplicates dogtag-pki
 #
 # Override without editing this file:
-#   podman compose ... build --build-arg FEDORA_RELEASE=42 dogtag-ca
-ARG FEDORA_RELEASE=43
+#   podman compose ... build --build-arg FEDORA_RELEASE=45 dogtag-ca
+ARG FEDORA_RELEASE=46
 
 FROM quay.io/fedora/fedora:${FEDORA_RELEASE}
 
