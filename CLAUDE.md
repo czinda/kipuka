@@ -78,7 +78,13 @@ described working code as absent.
   against RFC 9148 §5.5 (the IETF hosts are blocked from the build environment) and is
   pinned by `tests/coap_serverkeygen.rs`. A Dogtag-backed label is HTTP-only (#18).
 - ✅ SQLite/PostgreSQL/MariaDB database backends (via sqlx Any driver)
-- Container image: quay.io/czinda/kipuka (x86_64 latest, arm64 latest-arm64)
+- Container image: quay.io/czinda/kipuka — `container-publish` pushes `:latest`
+  (x86_64, default branch), `:<commit sha>` and `:<git tag>`. **No job builds an
+  arm64 tag**; `:latest-arm64` was pushed by hand and is broken (exits with
+  `libgssapi_krb5.so.2` missing). It matches no commit here — every revision of
+  `Containerfile` copies that library, and CI runs `kipuka --version` inside the
+  built image. On arm64 build from `Containerfile` (`compose.dev.yaml`) instead of
+  pulling.
 - API docs: kipuka.dev (GitLab Pages, cargo doc)
 - CI/CD: GitLab CI (see `.gitlab-ci.yml`)
 

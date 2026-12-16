@@ -47,18 +47,14 @@ check_exact() {
 }
 
 # ── Detect container image ────────────────────────────────────────
-# Prefer KIPUKA_IMAGE env var, then try to extract from compose.yaml,
-# then fall back to the known registry path.
-if [[ -n "${KIPUKA_IMAGE:-}" ]]; then
-    IMAGE="$KIPUKA_IMAGE"
-elif [[ -f "$COMPOSE_FILE" ]]; then
-    IMAGE=$(grep -m1 'image:.*kipuka' "$COMPOSE_FILE" | \
-            sed 's/.*image: *//' | tr -d ' ' | head -1)
-    # Strip any # comments
-    IMAGE="${IMAGE%%#*}"
-    IMAGE=$(echo "$IMAGE" | xargs)
-fi
-IMAGE="${IMAGE:-quay.io/czinda/kipuka:latest-arm64}"
+# KIPUKA_IMAGE selects the image; compose.yaml reads the same variable,
+# so one setting drives both.  The default is the only tag CI publishes:
+# :latest, built on an x86_64 runner (see .gitlab/ci/container.yml).
+# Point it at a locally built image to check the working tree:
+#
+#   podman build -t localhost/kipuka:dev -f Containerfile .
+#   KIPUKA_IMAGE=localhost/kipuka:dev contrib/verify/verify-container.sh
+IMAGE="${KIPUKA_IMAGE:-quay.io/czinda/kipuka:latest}"
 
 echo "═══════════════════════════════════════════════════════════════"
 echo " Kipuka EST Server — Container and Deployment Verification"

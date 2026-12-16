@@ -46,6 +46,27 @@
 #
 #   podman compose -f compose.yaml -f compose.dev.yaml --profile sskg up --build
 #
+# ── Which published tag ────────────────────────────────────────────────
+#
+# `container-publish` in .gitlab/ci/container.yml pushes exactly three
+# tags, all from an x86_64 runner: :latest (default branch), :<commit
+# sha>, and :<git tag>.  Nothing in this repository builds or pushes
+# :latest-arm64 or :latest-amd64, so those tags are whatever was last
+# pushed by hand.  The :latest-arm64 image on quay today exits
+# immediately with
+#
+#   kipuka: error while loading shared libraries: libgssapi_krb5.so.2
+#
+# and cannot have come from any commit here: every revision of
+# Containerfile copies libgssapi_krb5 into the runtime stage, and the CI
+# job builds the final stage and runs `kipuka --version` inside it.
+#
+# On Apple Silicon there is therefore no current published image to run:
+# build from the working tree with compose.dev.yaml above.  Override the
+# tag for any service with KIPUKA_IMAGE, e.g.
+#
+#   KIPUKA_IMAGE=quay.io/czinda/kipuka:<sha> podman compose --profile sqlite up
+#
 # ── Verifying ──────────────────────────────────────────────────────────
 #
 #   contrib/verify/verify-serverkeygen.sh                    # sskg profile
@@ -70,10 +91,7 @@
 services:
   # ── SQLite (default) ─────────────────────────────────────────────────
   kipuka:
-    # ARM64 (Apple Silicon, Graviton):
-    image: quay.io/czinda/kipuka:latest-arm64
-    # x86_64 — uncomment if running on Intel/AMD:
-    # image: quay.io/czinda/kipuka:latest-amd64
+    image: ${KIPUKA_IMAGE:-quay.io/czinda/kipuka:latest}
     container_name: kipuka-est
     profiles: [sqlite]
     user: "0:0"
@@ -108,8 +126,7 @@ services:
     restart: unless-stopped
 
   kipuka-pg:
-    image: quay.io/czinda/kipuka:latest-arm64
-    # image: quay.io/czinda/kipuka:latest-amd64
+    image: ${KIPUKA_IMAGE:-quay.io/czinda/kipuka:latest}
     container_name: kipuka-est-pg
     profiles: [postgres]
     user: "0:0"
@@ -148,8 +165,7 @@ services:
     restart: unless-stopped
 
   kipuka-my:
-    image: quay.io/czinda/kipuka:latest-arm64
-    # image: quay.io/czinda/kipuka:latest-amd64
+    image: ${KIPUKA_IMAGE:-quay.io/czinda/kipuka:latest}
     container_name: kipuka-est-my
     profiles: [mariadb]
     user: "0:0"
@@ -192,8 +208,7 @@ services:
     restart: unless-stopped
 
   kipuka-hsm:
-    image: quay.io/czinda/kipuka:latest-arm64
-    # image: quay.io/czinda/kipuka:latest-amd64
+    image: ${KIPUKA_IMAGE:-quay.io/czinda/kipuka:latest}
     container_name: kipuka-est-hsm
     profiles: [hsm]
     user: "0:0"
@@ -217,8 +232,7 @@ services:
 
   # ── HSM + PostgreSQL backend ──────────────────────────────────────────
   kipuka-hsm-pg:
-    image: quay.io/czinda/kipuka:latest-arm64
-    # image: quay.io/czinda/kipuka:latest-amd64
+    image: ${KIPUKA_IMAGE:-quay.io/czinda/kipuka:latest}
     container_name: kipuka-est-hsm-pg
     profiles: [hsm-postgres]
     user: "0:0"
@@ -244,8 +258,7 @@ services:
 
   # ── Server-side key generation, software keys ────────────────────────
   kipuka-sskg:
-    image: quay.io/czinda/kipuka:latest-arm64
-    # image: quay.io/czinda/kipuka:latest-amd64
+    image: ${KIPUKA_IMAGE:-quay.io/czinda/kipuka:latest}
     container_name: kipuka-est-sskg
     profiles: [sskg]
     user: "0:0"
@@ -263,8 +276,7 @@ services:
 
   # ── Server-side key generation, keys generated in the token ──────────
   kipuka-sskg-hsm:
-    image: quay.io/czinda/kipuka:latest-arm64
-    # image: quay.io/czinda/kipuka:latest-amd64
+    image: ${KIPUKA_IMAGE:-quay.io/czinda/kipuka:latest}
     container_name: kipuka-est-sskg-hsm
     profiles: [sskg-hsm]
     user: "0:0"
