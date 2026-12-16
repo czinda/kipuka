@@ -78,18 +78,18 @@ described working code as absent.
   against RFC 9148 §5.5 (the IETF hosts are blocked from the build environment) and is
   pinned by `tests/coap_serverkeygen.rs`. A Dogtag-backed label is HTTP-only (#18).
 - ✅ SQLite/PostgreSQL/MariaDB database backends (via sqlx Any driver)
-- Container image: quay.io/czinda/kipuka. `.github/workflows/publish.yml` builds
-  amd64 and arm64 on native GitHub runners and pushes a multi-arch manifest to
-  `:latest` (default branch), `:<commit sha>` and release tags, plus
-  `:latest-<arch>` aliases. 🟡 It is gated on the `QUAY_USERNAME`/`QUAY_PASSWORD`
-  repository secrets and has not yet published. GitLab's `container-publish` has
-  never run (no `shell` runner — see `docs/ci-gitlab.md`), so the images on quay
-  today were pushed by hand and `:latest-arm64` is broken (exits with
-  `libgssapi_krb5.so.2` missing; it matches no commit here, since every revision
-  of `Containerfile` copies that library and CI runs `kipuka --version` inside the
-  built image). Until the first publication, build from `Containerfile` via
-  `compose.dev.yaml` rather than pulling. Keep the quay credentials in exactly one
-  CI system: a single-platform push to `:latest` would replace the manifest.
+- Container image: quay.io/czinda/kipuka — the only registry kipuka publishes to.
+  `.github/workflows/publish.yml` builds amd64 and arm64 on native GitHub runners
+  and pushes a multi-arch manifest to `:latest` (default branch), `:<commit sha>`
+  and release tags, plus `:latest-<arch>` aliases. Both architectures build and
+  smoke-test green in CI (`ubuntu-24.04-arm`, ~4 min, no emulation). 🟡 The
+  workflow is gated on the `QUAY_USERNAME`/`QUAY_PASSWORD` repository secrets and
+  **has not yet published**: no pipeline has ever published this image, so every
+  tag on quay was pushed by hand, and `:latest-arm64` is broken — it exits with
+  `libgssapi_krb5.so.2` missing, which matches no commit here, since every
+  revision of `Containerfile` copies that library and CI runs `kipuka --version`
+  inside the built image under `--network none`. Until the first publication,
+  build from `Containerfile` via `compose.dev.yaml` rather than pulling.
 - API docs: kipuka.dev (`cargo doc`). Was published by the retired GitLab pipeline's
   `pages` job; where the site is served from now is unconfirmed — verify before
   citing it as current.
