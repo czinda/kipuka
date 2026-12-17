@@ -11,6 +11,7 @@
 
 pub mod generate;
 pub mod store;
+pub mod timestamp;
 pub mod validate;
 
 pub use generate::{OtpGenerator, OtpGeneratorConfig, OtpMetadata};

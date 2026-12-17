@@ -189,8 +189,9 @@ async fn dispatch(h: &Harness) -> Result<kipuka_coap::server::EstResponse, kipuk
     .unwrap()
 }
 
-/// Dispatch with no client certificate — what the transport actually presents
-/// today, since DTLS client authentication is not wired (#9).
+/// Dispatch with no client certificate. DTLS client authentication is not wired
+/// (#9), so this is in fact the shape of every request the listener sees today
+/// — and the shape the handler must refuse.
 async fn dispatch_anonymous(
     h: &Harness,
 ) -> Result<kipuka_coap::server::EstResponse, kipuka_coap::CoapError> {

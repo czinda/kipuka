@@ -46,6 +46,29 @@
 #
 #   podman compose -f compose.yaml -f compose.dev.yaml --profile sskg up --build
 #
+# ── Which published tag ────────────────────────────────────────────────
+#
+# :latest is a multi-architecture manifest and resolves to the right
+# image on both x86_64 and arm64, so these services need no per-platform
+# tag.  .github/workflows/publish.yml builds each architecture on its own
+# native runner and pushes the manifest; it runs only once the quay
+# credentials are configured as repository secrets.
+#
+# Until that first publication lands, the images on quay are the ones
+# pushed by hand before any pipeline could publish, and the arm64 one is
+# broken — it exits immediately with
+#
+#   kipuka: error while loading shared libraries: libgssapi_krb5.so.2
+#
+# which cannot have come from any commit here: every revision of
+# Containerfile copies libgssapi_krb5 into the runtime stage, and CI
+# builds the final stage and runs `kipuka --version` inside it.  Until
+# then, build from the working tree with compose.dev.yaml above.
+#
+# Override the image for any service with KIPUKA_IMAGE, e.g.
+#
+#   KIPUKA_IMAGE=quay.io/czinda/kipuka:<sha> podman compose --profile sqlite up
+#
 # ── Verifying ──────────────────────────────────────────────────────────
 #
 #   contrib/verify/verify-serverkeygen.sh                    # sskg profile
@@ -70,10 +93,7 @@
 services:
   # ── SQLite (default) ─────────────────────────────────────────────────
   kipuka:
-    # ARM64 (Apple Silicon, Graviton):
-    image: quay.io/czinda/kipuka:latest-arm64
-    # x86_64 — uncomment if running on Intel/AMD:
-    # image: quay.io/czinda/kipuka:latest-amd64
+    image: ${KIPUKA_IMAGE:-quay.io/czinda/kipuka:latest}
     container_name: kipuka-est
     profiles: [sqlite]
     user: "0:0"
@@ -108,8 +128,7 @@ services:
     restart: unless-stopped
 
   kipuka-pg:
-    image: quay.io/czinda/kipuka:latest-arm64
-    # image: quay.io/czinda/kipuka:latest-amd64
+    image: ${KIPUKA_IMAGE:-quay.io/czinda/kipuka:latest}
     container_name: kipuka-est-pg
     profiles: [postgres]
     user: "0:0"
@@ -148,8 +167,7 @@ services:
     restart: unless-stopped
 
   kipuka-my:
-    image: quay.io/czinda/kipuka:latest-arm64
-    # image: quay.io/czinda/kipuka:latest-amd64
+    image: ${KIPUKA_IMAGE:-quay.io/czinda/kipuka:latest}
     container_name: kipuka-est-my
     profiles: [mariadb]
     user: "0:0"
@@ -192,8 +210,7 @@ services:
     restart: unless-stopped
 
   kipuka-hsm:
-    image: quay.io/czinda/kipuka:latest-arm64
-    # image: quay.io/czinda/kipuka:latest-amd64
+    image: ${KIPUKA_IMAGE:-quay.io/czinda/kipuka:latest}
     container_name: kipuka-est-hsm
     profiles: [hsm]
     user: "0:0"
@@ -217,8 +234,7 @@ services:
 
   # ── HSM + PostgreSQL backend ──────────────────────────────────────────
   kipuka-hsm-pg:
-    image: quay.io/czinda/kipuka:latest-arm64
-    # image: quay.io/czinda/kipuka:latest-amd64
+    image: ${KIPUKA_IMAGE:-quay.io/czinda/kipuka:latest}
     container_name: kipuka-est-hsm-pg
     profiles: [hsm-postgres]
     user: "0:0"
@@ -244,8 +260,7 @@ services:
 
   # ── Server-side key generation, software keys ────────────────────────
   kipuka-sskg:
-    image: quay.io/czinda/kipuka:latest-arm64
-    # image: quay.io/czinda/kipuka:latest-amd64
+    image: ${KIPUKA_IMAGE:-quay.io/czinda/kipuka:latest}
     container_name: kipuka-est-sskg
     profiles: [sskg]
     user: "0:0"
@@ -263,8 +278,7 @@ services:
 
   # ── Server-side key generation, keys generated in the token ──────────
   kipuka-sskg-hsm:
-    image: quay.io/czinda/kipuka:latest-arm64
-    # image: quay.io/czinda/kipuka:latest-amd64
+    image: ${KIPUKA_IMAGE:-quay.io/czinda/kipuka:latest}
     container_name: kipuka-est-sskg-hsm
     profiles: [sskg-hsm]
     user: "0:0"

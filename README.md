@@ -3,7 +3,7 @@
 
 An EST (RFC 7030) enrollment server with Multi-CA High Availability, HSM support,
 and structured audit logging. Built in Rust on the
-[Synta](https://codeberg.org/abbra/synta) ASN.1/X.509 library. Architecture
+[Synta](https://forge.fedoraproject.org/freeipa/synta) ASN.1/X.509 library. Architecture
 inspired by the [Akamu](https://codeberg.org/abbra/akamu) ACME server.
 
 > **kipuka** (Hawaiian): an area of older land surrounded by younger lava flows --
@@ -13,7 +13,7 @@ inspired by the [Akamu](https://codeberg.org/abbra/akamu) ACME server.
 
 | | |
 |---|---|
-| **Container image** | `quay.io/czinda/kipuka` |
+| **Container image** | `quay.io/czinda/kipuka` (`:latest`, x86_64 + arm64) |
 | **API docs** | [kipuka.dev/api/](https://kipuka.dev/api/) |
 | **Project site** | [kipuka.dev](https://kipuka.dev) |
 
@@ -104,9 +104,10 @@ inspired by the [Akamu](https://codeberg.org/abbra/akamu) ACME server.
 ### Container (fastest)
 
 ```bash
-# Pull the container image (no login required)
-podman pull quay.io/czinda/kipuka:latest        # x86_64
-podman pull quay.io/czinda/kipuka:latest-arm64   # arm64
+# Pull the container image (no login required).  :latest is a
+# multi-architecture manifest covering x86_64 and arm64, so the same tag
+# works on both.  Immutable alternatives: :<commit sha> and release tags.
+podman pull quay.io/czinda/kipuka:latest
 
 # Verify the image
 podman run --rm quay.io/czinda/kipuka:latest --version
@@ -121,10 +122,30 @@ podman run --rm \
 
 ### Build from source
 
-Use Rust 1.88 or newer, OpenSSL 3.5 or newer with development headers,
-`pkg-config`, Clang and CMake. Synta is pinned to a full Git revision in
-Cargo.toml and Cargo.lock; no sibling checkout is required. Local development
-patches belong in an uncommitted Cargo configuration.
+Use Rust 1.95 or newer, OpenSSL 3.5 or newer with development headers,
+`pkg-config`, Clang and CMake. Cargo.toml and Cargo.lock pin Synta v0.5.2 to
+a full Fedora Forge revision. Cargo fetches it automatically.
+Local development patches belong in an uncommitted Cargo configuration.
+
+On macOS with Homebrew, install `openssl@3` and `pkgconf`. Run the following
+from the workspace root to build all features and print the server version
+after a successful build.
+
+```bash
+./contrib/local-dev/build-macos.sh
+```
+
+For direct Cargo commands on macOS, set both variables in the same shell.
+`openssl-sys` reads `OPENSSL_DIR` while `native-ossl-sys` uses `pkg-config`.
+Mixing OpenSSL 4 headers with OpenSSL 3 libraries can cause an undefined
+`_OSSL_PARAM_clear_free` symbol at link time.
+
+```bash
+export OPENSSL_DIR="$(brew --prefix openssl@3)"
+export PKG_CONFIG_PATH="$OPENSSL_DIR/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+```
+
+To build and run a local development server, use the following commands.
 
 ```bash
 # Build

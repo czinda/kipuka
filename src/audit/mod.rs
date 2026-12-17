@@ -468,7 +468,7 @@ async fn write_event(
     // still holding the writer lock acquired above — then chain onto it.  The
     // enclosing transaction sees its own prior inserts, so multiple writes in
     // one transaction chain correctly.
-    let timestamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let timestamp = crate::timestamp::millis(time::OffsetDateTime::now_utc());
     let prev_hash: Option<String> = sqlx::query_scalar::<_, Option<String>>(
         "SELECT record_hash FROM audit_events ORDER BY id DESC LIMIT 1",
     )

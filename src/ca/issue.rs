@@ -9,9 +9,9 @@
 
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use time::OffsetDateTime;
 use tracing::{debug, info, warn};
 
 /// Errors during certificate issuance.
@@ -103,9 +103,9 @@ pub struct IssuanceResult {
     /// Subject DN of the issued certificate.
     pub subject_dn: String,
     /// Not Before timestamp.
-    pub not_before: DateTime<Utc>,
+    pub not_before: OffsetDateTime,
     /// Not After timestamp.
-    pub not_after: DateTime<Utc>,
+    pub not_after: OffsetDateTime,
 }
 
 /// CA signing key — either a PEM key from disk or an HSM-backed key.
@@ -286,8 +286,8 @@ pub struct EnrollmentProfile {
     #[serde(default)]
     pub max_validity_seconds: Option<u64>,
     /// Absolute issuance deadline (for renewal order lifetime).
-    #[serde(default)]
-    pub max_not_after: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub max_not_after: Option<OffsetDateTime>,
     /// Key usage flags to set (e.g., digitalSignature, keyEncipherment).
     pub key_usage: Vec<String>,
     /// Extended key usage OIDs (e.g., serverAuth, clientAuth).
@@ -530,33 +530,35 @@ fn issue_verified_request(
     let serial_hex = hex::encode(&serial_bytes);
 
     // Step 9: Compute validity period.
-    let now = Utc::now();
-    let mut not_after_chrono = now + chrono::Duration::days(profile.max_validity_days as i64);
+    let now = OffsetDateTime::now_utc();
+    let mut not_after = now
+        .checked_add(time::Duration::days(i64::from(profile.max_validity_days)))
+        .ok_or_else(|| IssuanceError::SigningError("validity overflow".into()))?;
     if let Some(seconds) = profile.max_validity_seconds {
         let seconds = i64::try_from(seconds)
             .map_err(|_| IssuanceError::SigningError("validity overflow".into()))?;
-        not_after_chrono = not_after_chrono.min(
-            now.checked_add_signed(chrono::Duration::seconds(seconds))
+        not_after = not_after.min(
+            now.checked_add(time::Duration::seconds(seconds))
                 .ok_or_else(|| IssuanceError::SigningError("validity overflow".into()))?,
         );
     }
     if let Some(limit) = profile.max_not_after {
-        not_after_chrono = not_after_chrono.min(limit);
+        not_after = not_after.min(limit);
     }
     crate::auth::certificate::valid_now(ca_cert_der).map_err(IssuanceError::SigningError)?;
-    not_after_chrono = not_after_chrono.min(
+    not_after = not_after.min(
         crate::auth::certificate::time(&ca_cert.tbs_certificate.validity.not_after)
             .map_err(IssuanceError::SigningError)?,
     );
-    if not_after_chrono <= now {
+    if not_after <= now {
         return Err(IssuanceError::SigningError(
             "empty certificate validity period".into(),
         ));
     }
 
-    let not_before_time = chrono_to_synta_time(now)
+    let not_before_time = to_synta_time(now)
         .map_err(|e| IssuanceError::SigningError(format!("not_before time conversion: {e}")))?;
-    let not_after_time = chrono_to_synta_time(not_after_chrono)
+    let not_after_time = to_synta_time(not_after)
         .map_err(|e| IssuanceError::SigningError(format!("not_after time conversion: {e}")))?;
 
     // Step 10: Build extensions.
@@ -717,7 +719,7 @@ fn issue_verified_request(
         serial = %serial_hex,
         profile = %profile.name,
         subject = %subject_dn,
-        not_after = %not_after_chrono,
+        not_after = %not_after,
         cert_len = cert_der.len(),
         "certificate issued"
     );
@@ -727,7 +729,7 @@ fn issue_verified_request(
         serial_number: serial_hex,
         subject_dn,
         not_before: now,
-        not_after: not_after_chrono,
+        not_after,
     })
 }
 
@@ -749,18 +751,17 @@ fn generate_serial_bytes() -> Vec<u8> {
     bytes
 }
 
-/// Convert a chrono DateTime<Utc> to a synta_certificate::Time.
+/// Encode the UTC instant in the certificate validity field.
 ///
 /// Per RFC 5280 §4.1.2.5:
 /// - Dates before 2050: use UTCTime (YYMMDDHHMMSSZ)
 /// - Dates from 2050 onward: use GeneralizedTime (YYYYMMDDHHMMSSZ)
-fn chrono_to_synta_time(dt: DateTime<Utc>) -> Result<synta_certificate::Time, String> {
-    let year = dt.format("%Y").to_string().parse::<u16>().unwrap_or(2024);
-    let month = dt.format("%m").to_string().parse::<u8>().unwrap_or(1);
-    let day = dt.format("%d").to_string().parse::<u8>().unwrap_or(1);
-    let hour = dt.format("%H").to_string().parse::<u8>().unwrap_or(0);
-    let minute = dt.format("%M").to_string().parse::<u8>().unwrap_or(0);
-    let second = dt.format("%S").to_string().parse::<u8>().unwrap_or(0);
+fn to_synta_time(dt: OffsetDateTime) -> Result<synta_certificate::Time, String> {
+    let dt = dt.to_offset(time::UtcOffset::UTC);
+    let year = u16::try_from(dt.year()).map_err(|_| "invalid certificate year")?;
+    let month = u8::from(dt.month());
+    let day = dt.day();
+    let (hour, minute, second) = dt.to_hms();
 
     if year < 2050 {
         let utc_time = synta::UtcTime::new(year, month, day, hour, minute, second)
@@ -1065,12 +1066,12 @@ fn encode_cdp_extension(crl_url: &str) -> Result<Vec<u8>, IssuanceError> {
 /// | 2027-03-15 | 100 days |
 /// | 2029-03-15 | 47 days |
 pub fn cab_forum_max_validity_days() -> u32 {
-    use chrono::NaiveDate;
+    use time::macros::date;
 
-    let today = Utc::now().date_naive();
-    let p200 = NaiveDate::from_ymd_opt(2026, 3, 15).expect("valid date");
-    let p100 = NaiveDate::from_ymd_opt(2027, 3, 15).expect("valid date");
-    let p47 = NaiveDate::from_ymd_opt(2029, 3, 15).expect("valid date");
+    let today = OffsetDateTime::now_utc().date();
+    let p200 = date!(2026 - 03 - 15);
+    let p100 = date!(2027 - 03 - 15);
+    let p47 = date!(2029 - 03 - 15);
 
     if today < p200 {
         398
@@ -1358,8 +1359,8 @@ pub(crate) async fn persist_certificate_on<'e, E: sqlx::Executor<'e, Database = 
     let issuer = synta_certificate::format_dn(cert.tbs_certificate.issuer.as_bytes());
     sqlx::query(crate::db::pg_sql("INSERT INTO certificates (serial, subject_dn, issuer_dn, not_before, not_after, der_encoded, ca_id, profile, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active')"))
         .bind(&result.serial_number).bind(&result.subject_dn).bind(issuer)
-        .bind(result.not_before.format("%Y-%m-%dT%H:%M:%SZ").to_string())
-        .bind(result.not_after.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+        .bind(crate::timestamp::seconds(result.not_before))
+        .bind(crate::timestamp::seconds(result.not_after))
         .bind(&result.certificate_der).bind(ca_id).bind(profile).execute(executor).await
         .map_err(|e| crate::error::KipukaError::Db(format!("certificate persistence failed: {e}")))?;
     Ok(())
@@ -1445,6 +1446,43 @@ fn verify_csr_pop(csr_der: &[u8]) -> Result<(), IssuanceError> {
 
     debug!("CSR proof-of-possession verified");
     Ok(())
+}
+
+#[cfg(test)]
+mod validity_tests {
+    use super::*;
+    use time::macros::datetime;
+
+    #[test]
+    fn validity_switches_encoding_at_2050_in_utc() {
+        let before = datetime!(2050-01-01 00:59:59 +01:00);
+        let after = datetime!(2049-12-31 23:00:00 -01:00);
+        let utc = to_synta_time(before).unwrap();
+        let general = to_synta_time(after).unwrap();
+        assert!(matches!(utc, synta_certificate::Time::UtcTime(_)));
+        assert!(matches!(general, synta_certificate::Time::GeneralTime(_)));
+        assert_eq!(crate::auth::certificate::time(&utc).unwrap(), before);
+        assert_eq!(crate::auth::certificate::time(&general).unwrap(), after);
+    }
+
+    #[test]
+    fn stored_profile_deadline_remains_an_optional_rfc3339_string() {
+        let mut json = serde_json::to_value(EnrollmentProfile::default()).unwrap();
+        json.as_object_mut().unwrap().remove("max_not_after");
+        let old: EnrollmentProfile = serde_json::from_value(json.clone()).unwrap();
+        assert!(old.max_not_after.is_none());
+        let deadline = "2028-02-29T23:59:59.125Z";
+        json["max_not_after"] = deadline.into();
+        let profile: EnrollmentProfile = serde_json::from_value(json).unwrap();
+        assert_eq!(
+            profile.max_not_after,
+            Some(datetime!(2028-02-29 23:59:59.125 UTC))
+        );
+        assert_eq!(
+            serde_json::to_value(profile).unwrap()["max_not_after"],
+            deadline
+        );
+    }
 }
 
 #[cfg(test)]

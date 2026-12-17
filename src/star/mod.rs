@@ -11,10 +11,10 @@ pub mod renewal;
 
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use time::OffsetDateTime;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
@@ -76,9 +76,11 @@ pub struct StarCertificate {
     /// Serial number of this certificate (hex string).
     pub serial_number: String,
     /// Validity start (Not Before).
-    pub not_before: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub not_before: OffsetDateTime,
     /// Validity end (Not After).
-    pub not_after: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub not_after: OffsetDateTime,
     /// Which renewal produced this certificate (0 = initial).
     pub renewal_number: u32,
     /// Parent STAR order identifier.
@@ -134,7 +136,8 @@ pub struct StarOrder {
     /// When the STAR order expires and no more renewals are issued.
     ///
     /// RFC 8739 §3.1: `auto-renewal-end-date`.
-    pub lifetime_end: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub lifetime_end: OffsetDateTime,
     /// Maximum number of certificates this order will produce.
     pub max_renewals: u32,
     /// How many renewals have been issued so far.
@@ -150,9 +153,11 @@ pub struct StarOrder {
     /// Most recently issued certificate (if any).
     pub current_certificate: Option<StarCertificate>,
     /// When the order was created.
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
     /// When the order was cancelled (only set for `Cancelled` status).
-    pub cancelled_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub cancelled_at: Option<OffsetDateTime>,
 }
 
 /// Manages STAR orders and certificate renewal state.
@@ -179,9 +184,7 @@ impl StarManager {
         use sqlx::Row;
         let rows = sqlx::query("SELECT id, subject_dn, key_type, profile, renewal_interval_secs, lifetime_end, max_renewals, current_renewals, CASE WHEN status = 'active' THEN 'active' WHEN status = 'completed' THEN 'completed' WHEN status = 'cancelled' THEN 'cancelled' ELSE 'expired' END AS status, requestor_dn, ca_id, csr_der, created_at, cancelled_at FROM star_orders").fetch_all(db).await.map_err(|e| StarError::DatabaseError(e.to_string()))?;
         let parse = |s: String| {
-            DateTime::parse_from_rfc3339(&s)
-                .map(|v| v.with_timezone(&Utc))
-                .map_err(|e| StarError::DatabaseError(e.to_string()))
+            crate::timestamp::parse(&s).map_err(|e| StarError::DatabaseError(e.to_string()))
         };
         let mut restored = Vec::new();
         for row in rows {
@@ -259,11 +262,10 @@ impl StarManager {
         self.orders.clear();
         for mut order in restored {
             if order.status == StarOrderStatus::Completed
-                && order.lifetime_end > Utc::now()
-                && order
-                    .current_certificate
-                    .as_ref()
-                    .is_none_or(|cert| cert.not_after.timestamp() < order.lifetime_end.timestamp())
+                && order.lifetime_end > OffsetDateTime::now_utc()
+                && order.current_certificate.as_ref().is_none_or(|cert| {
+                    cert.not_after.unix_timestamp() < order.lifetime_end.unix_timestamp()
+                })
             {
                 sqlx::query(crate::db::pg_sql("UPDATE star_orders SET status = 'active' WHERE id = ? AND status = 'completed'"))
                     .bind(&order.id).execute(db).await.map_err(|e| StarError::DatabaseError(e.to_string()))?;
@@ -351,9 +353,13 @@ impl StarManager {
             });
         }
 
-        let now = Utc::now();
-        let lifetime_end = now + chrono::Duration::days(i64::from(lifetime_days));
-        let total_lifetime_secs = (lifetime_end - now).num_seconds().max(0) as u64;
+        let now = OffsetDateTime::now_utc();
+        let lifetime_end = now
+            .checked_add(time::Duration::days(i64::from(lifetime_days)))
+            .ok_or_else(|| {
+                StarError::IssuanceError("STAR lifetime exceeds timestamp range".into())
+            })?;
+        let total_lifetime_secs = (lifetime_end - now).whole_seconds().max(0) as u64;
         // Informational estimate includes overlap. Completion is governed by
         // certificate coverage of lifetime_end, never this estimate.
         let cadence = ((renewal_interval_secs as f64) * (1.0 - self.config.pre_renewal_factor))
@@ -406,7 +412,7 @@ impl StarManager {
             .get(star_id)
             .ok_or_else(|| StarError::OrderNotFound(star_id.to_owned()))?;
 
-        if order.lifetime_end <= Utc::now() {
+        if order.lifetime_end <= OffsetDateTime::now_utc() {
             return Err(StarError::OrderExpired(star_id.to_owned()));
         }
 
@@ -458,7 +464,8 @@ impl StarManager {
             "stored renewed STAR certificate"
         );
 
-        let covers_lifetime = cert.not_after.timestamp() >= order.lifetime_end.timestamp();
+        let covers_lifetime =
+            cert.not_after.unix_timestamp() >= order.lifetime_end.unix_timestamp();
         order.current_certificate = Some(cert);
 
         if covers_lifetime {
@@ -497,7 +504,7 @@ impl StarManager {
 
         info!(order_id = %star_id, "STAR order cancelled");
         order.status = StarOrderStatus::Cancelled;
-        order.cancelled_at = Some(Utc::now());
+        order.cancelled_at = Some(OffsetDateTime::now_utc());
         Ok(())
     }
 
@@ -509,7 +516,7 @@ impl StarManager {
     ///
     /// Returns the number of orders that were cleaned up.
     pub fn cleanup_expired(&self) -> usize {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let mut expired_ids = Vec::new();
 
         for entry in self.orders.iter() {
@@ -556,10 +563,10 @@ impl StarManager {
     /// For example, with a 24-hour interval and factor 0.5, renewal
     /// triggers when 12 hours remain on the current certificate.
     pub fn orders_needing_renewal(&self) -> Vec<String> {
-        self.orders_needing_renewal_at(Utc::now())
+        self.orders_needing_renewal_at(OffsetDateTime::now_utc())
     }
 
-    fn orders_needing_renewal_at(&self, now: DateTime<Utc>) -> Vec<String> {
+    fn orders_needing_renewal_at(&self, now: OffsetDateTime) -> Vec<String> {
         let factor = self.config.pre_renewal_factor;
         let mut needs_renewal = Vec::new();
 
@@ -581,7 +588,7 @@ impl StarManager {
                     let interval_secs = order.renewal_interval.as_secs() as f64;
                     let pre_renewal_secs = (interval_secs * factor) as i64;
                     let renewal_deadline =
-                        cert.not_after - chrono::Duration::seconds(pre_renewal_secs);
+                        cert.not_after - time::Duration::seconds(pre_renewal_secs);
                     now >= renewal_deadline
                 }
             };
@@ -659,7 +666,7 @@ mod review13_tests {
             let mut start = order.created_at;
             let mut issued = 0;
             loop {
-                let end = (start + chrono::Duration::hours(1)).min(order.lifetime_end);
+                let end = (start + time::Duration::hours(1)).min(order.lifetime_end);
                 issued += 1;
                 manager
                     .store_renewed_certificate(
@@ -681,7 +688,7 @@ mod review13_tests {
                     );
                     break;
                 }
-                start = end - chrono::Duration::seconds((3600.0 * factor) as i64);
+                start = end - time::Duration::seconds((3600.0 * factor) as i64);
                 assert_eq!(
                     manager.orders_needing_renewal_at(start),
                     vec![order.id.clone()]

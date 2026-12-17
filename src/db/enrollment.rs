@@ -156,7 +156,7 @@ pub async fn record_server_generated_key(
     archival: &KeyArchival,
 ) -> Result<(), KipukaError> {
     let csr_hash = hex::encode(Sha256::digest(csr_der));
-    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let now = crate::timestamp::seconds(time::OffsetDateTime::now_utc());
 
     let mut tx = crate::db::begin_write(&state.db, state.db_kind).await?;
 

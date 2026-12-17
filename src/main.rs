@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 use clap::Parser;
 use indexmap::IndexMap;
+use rustls::pki_types::{CertificateDer, pem::PemObject};
 use tracing_subscriber::EnvFilter;
 
 use kipuka::audit::AuditState;
@@ -122,8 +123,8 @@ async fn run() -> Result<(), String> {
 
         let cert_file = std::fs::File::open(&ca_cfg.cert_file)
             .map_err(|e| format!("failed to open CA cert {}: {e}", ca_cfg.cert_file))?;
-        let mut reader = std::io::BufReader::new(cert_file);
-        let cert_chain_der: Vec<Vec<u8>> = rustls_pemfile::certs(&mut reader)
+        let reader = std::io::BufReader::new(cert_file);
+        let cert_chain_der: Vec<Vec<u8>> = CertificateDer::pem_reader_iter(reader)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("failed to parse CA cert {}: {e}", ca_cfg.cert_file))?
             .into_iter()
@@ -417,7 +418,7 @@ async fn run() -> Result<(), String> {
 
     let tls_channel_binding = if config.tls.enabled {
         let bytes = std::fs::read(&config.tls.cert_file).map_err(|e| e.to_string())?;
-        let cert = rustls_pemfile::certs(&mut std::io::BufReader::new(bytes.as_slice()))
+        let cert = CertificateDer::pem_slice_iter(&bytes)
             .next()
             .transpose()
             .map_err(|e| e.to_string())?
@@ -727,7 +728,11 @@ fn spawn_background_tasks(state: AppState) {
                     continue;
                 }
 
-                let timestamp = chrono::Utc::now().format("%Y%m%d_%H%M%S");
+                let timestamp = time::OffsetDateTime::now_utc()
+                    .format(time::macros::format_description!(
+                        "[year][month][day]_[hour][minute][second]"
+                    ))
+                    .expect("fixed UTC log rotation format");
                 let rotated_path = format!("{log_path}.{timestamp}");
 
                 match tokio::fs::rename(&log_path, &rotated_path).await {
@@ -779,7 +784,7 @@ fn spawn_background_tasks(state: AppState) {
             loop {
                 interval.tick().await;
                 tracing::debug!("OTP cleanup tick");
-                let now_str = chrono::Utc::now().to_rfc3339();
+                let now_str = kipuka::timestamp::millis(time::OffsetDateTime::now_utc());
                 let sql = kipuka::db::pg_sql("DELETE FROM otp_tokens WHERE expires_at < ?");
                 match sqlx::query(sql).bind(&now_str).execute(&state.db).await {
                     Ok(result) => {
@@ -843,11 +848,9 @@ async fn regenerate_crl(state: &AppState, ca: &Arc<CaState>) -> Result<(), Strin
         other => return Err(format!("unsupported hash algorithm for CRL: {other}")),
     };
 
-    let now = chrono::Utc::now();
-    let this_update = now.format("%Y%m%d%H%M%SZ").to_string();
-    let next_update = (now + chrono::Duration::hours(1))
-        .format("%Y%m%d%H%M%SZ")
-        .to_string();
+    let now = time::OffsetDateTime::now_utc();
+    let this_update = kipuka::timestamp::generalized(now);
+    let next_update = kipuka::timestamp::generalized(now + time::Duration::hours(1));
 
     let mut builder = CertificateListBuilder::new()
         .issuer(&issuer_der)

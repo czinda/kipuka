@@ -1,0 +1,182 @@
+# Multi-architecture container publication to quay.io/czinda/kipuka.
+#
+# This is the only publisher. The GitLab pipeline under .gitlab/ is retired and
+# its container-publish job never ran: it needed a runner tagged `shell` with
+# Podman that was never provided (docs/ci-gitlab.md). Every image on quay was
+# therefore pushed by hand, which is how :latest-arm64 came to be an image that
+# no commit in this repository could produce. This repository is public, so
+# GitHub provides native arm64 runners at no cost: each architecture builds on
+# its own machine, with no emulation and no cross-compilation.
+#
+# Enabling this: add repository secrets QUAY_USERNAME and QUAY_PASSWORD (a quay
+# robot account with write access to czinda/kipuka). Until QUAY_USERNAME is set
+# the workflow reports that it is unconfigured and stops without failing, so it
+# never turns the default branch red.
+#
+# Tags produced:
+#   :<commit sha>            multi-arch manifest, every run
+#   :<commit sha>-amd64      single arch, every run
+#   :<commit sha>-arm64      single arch, every run
+#   :latest                  multi-arch, default-branch pushes only
+#   :latest-amd64            single arch, default-branch pushes only
+#   :latest-arm64            single arch, default-branch pushes only
+#   :<git tag>               multi-arch, tag pushes only
+#
+# A tag push never moves :latest, matching the policy in docs/ci-gitlab.md. The
+# per-architecture :latest-* aliases exist to overwrite the stale hand-pushed
+# tags of the same name; prefer :latest, which resolves per architecture.
+
+name: Publish container
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Never cancel a publication in flight.
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: quay.io/czinda/kipuka
+
+jobs:
+  # secrets are not available to a job-level `if`, so the gate is a step.
+  gate:
+    name: Check publication credentials
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.check.outputs.publish }}
+    steps:
+      - id: check
+        env:
+          QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
+          QUAY_PASSWORD: ${{ secrets.QUAY_PASSWORD }}
+        run: |
+          set -eu
+          if [ -n "${QUAY_USERNAME}" ] && [ -n "${QUAY_PASSWORD}" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Publication not configured::Set the QUAY_USERNAME and QUAY_PASSWORD repository secrets to publish images. Skipping."
+          fi
+
+  build:
+    name: Build and push ${{ matrix.arch }}
+    needs: gate
+    if: needs.gate.outputs.publish == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+
+      # A plain build on a native runner yields a single-architecture image for
+      # that runner; the smoke test below therefore exercises the exact bytes
+      # that get pushed, not an emulated stand-in.
+      - name: Build
+        run: docker build --tag kipuka:publish --file Containerfile .
+
+      - name: Confirm the architecture
+        env:
+          WANT: ${{ matrix.arch }}
+        run: |
+          set -eu
+          got=$(docker image inspect kipuka:publish --format '{{.Architecture}}')
+          echo "image architecture: ${got} (expected ${WANT})"
+          test "${got}" = "${WANT}"
+
+      # --network none proves the dynamic loader is satisfied from the image
+      # alone. This is the check the published :latest-arm64 image fails.
+      - name: Verify runtime libraries and entrypoint
+        run: docker run --rm --network none kipuka:publish --version
+
+      - name: Log in to quay.io
+        env:
+          QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
+          QUAY_PASSWORD: ${{ secrets.QUAY_PASSWORD }}
+        run: printf '%s' "${QUAY_PASSWORD}" | docker login quay.io -u "${QUAY_USERNAME}" --password-stdin
+
+      - name: Push the per-architecture tags
+        env:
+          ARCH: ${{ matrix.arch }}
+          SHA: ${{ github.sha }}
+          IS_DEFAULT_BRANCH: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+        run: |
+          set -eu
+          docker tag kipuka:publish "${IMAGE}:${SHA}-${ARCH}"
+          docker push "${IMAGE}:${SHA}-${ARCH}"
+          if [ "${IS_DEFAULT_BRANCH}" = "true" ]; then
+            docker tag kipuka:publish "${IMAGE}:latest-${ARCH}"
+            docker push "${IMAGE}:latest-${ARCH}"
+          fi
+
+      - name: Log out
+        if: always()
+        run: docker logout quay.io
+
+  manifest:
+    name: Assemble multi-arch manifest
+    needs: [gate, build]
+    if: needs.gate.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Log in to quay.io
+        env:
+          QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
+          QUAY_PASSWORD: ${{ secrets.QUAY_PASSWORD }}
+        run: printf '%s' "${QUAY_PASSWORD}" | docker login quay.io -u "${QUAY_USERNAME}" --password-stdin
+
+      # imagetools copies the per-architecture manifests by digest into one
+      # index; it does not rebuild or re-upload any layer.
+      - name: Create and push the manifests
+        env:
+          SHA: ${{ github.sha }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          IS_DEFAULT_BRANCH: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+        run: |
+          set -eu
+          sources="${IMAGE}:${SHA}-amd64 ${IMAGE}:${SHA}-arm64"
+
+          tags="--tag ${IMAGE}:${SHA}"
+          if [ "${IS_DEFAULT_BRANCH}" = "true" ]; then
+            tags="${tags} --tag ${IMAGE}:latest"
+          fi
+          # A tag push publishes the exact tag and never moves :latest.
+          if [ "${REF_TYPE}" = "tag" ]; then
+            tags="${tags} --tag ${IMAGE}:${REF_NAME}"
+          fi
+
+          echo "creating: ${tags}"
+          # shellcheck disable=SC2086
+          docker buildx imagetools create ${tags} ${sources}
+
+      - name: Verify both architectures resolve
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          set -eu
+          inspected=$(docker buildx imagetools inspect "${IMAGE}:${SHA}" --raw)
+          echo "${inspected}"
+          for want in amd64 arm64; do
+            echo "${inspected}" | grep -q "\"architecture\": *\"${want}\"" \
+              || { echo "manifest is missing linux/${want}" >&2; exit 1; }
+          done
+          echo "manifest carries linux/amd64 and linux/arm64"
+
+      - name: Log out
+        if: always()
+        run: docker logout quay.io

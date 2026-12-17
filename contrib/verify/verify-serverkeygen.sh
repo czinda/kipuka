@@ -11,18 +11,41 @@
 # contrib/local-dev/kipuka-sskg.toml.  Against a profile where the
 # endpoint is disabled, run with EXPECT_DISABLED=1 to assert the 403.
 #
+# Against a profile backed by an external CA, EXPECT_ISSUER asserts which
+# CA actually signed the result.  Without it a silent fall back to
+# kipuka's own signing key passes every other check in this script: the
+# key is still server-generated, still fresh, and still bound to the
+# certificate.  Only the issuer distinguishes the two.
+#
 # Usage:
 #   ./verify-serverkeygen.sh
 #   EXPECT_DISABLED=1 ./verify-serverkeygen.sh
 #   EXPECT_ENCRYPTED=1 ./verify-serverkeygen.sh   # serverkeygen_encrypt_key = true
+#   VERIFY_PROFILE=dogtag ./verify-serverkeygen.sh            # issuer asserted
+#   EXPECT_ISSUER='My CA' ./verify-serverkeygen.sh            # any other CA
 # ═══════════════════════════════════════════════════════════════════════
 
 set -uo pipefail
+
+# [est].serverkeygen is false by default, so the sqlite profile cannot
+# serve this endpoint; name the profile that can in the start hint.
+# Set before sourcing: common.sh applies its own default to an unset
+# VERIFY_PROFILE, so assigning after it would always lose to "sqlite".
+VERIFY_PROFILE="${VERIFY_PROFILE:-sskg}"
+
 source "$(dirname "$0")/common.sh"
 
 BOUNDARY="estServerKeyGenBoundary"
 EXPECT_DISABLED="${EXPECT_DISABLED:-0}"
 EXPECT_ENCRYPTED="${EXPECT_ENCRYPTED:-0}"
+
+# The dogtag profile exists to prove issuance goes through Dogtag, so it
+# asserts the issuer by default.  The DN is the one contrib/dogtag's
+# entrypoint gives pki_ca_signing_subject_dn; override for another CA.
+if [[ "${VERIFY_PROFILE}" == "dogtag" ]]; then
+    EXPECT_ISSUER="${EXPECT_ISSUER:-Kipuka Dogtag Test CA}"
+fi
+EXPECT_ISSUER="${EXPECT_ISSUER:-}"
 
 echo "═══════════════════════════════════════════════════════════════"
 echo " /serverkeygen — RFC 7030 §4.4 server-side key generation"
@@ -227,6 +250,31 @@ if [[ -n "$cert_fp" ]]; then
         test "$cert_fp" = "$key_fp"
 else
     skip_test "certificate/key binding" "could not read the issued certificate"
+fi
+
+# ── Issuer provenance ───────────────────────────────────────────────────
+# Which CA signed this is not implied by anything checked above.  A server
+# that generated a fresh key and then signed the certificate itself, having
+# failed to reach the configured external CA, satisfies every preceding
+# assertion.  Compare the issuer DN, and fail loudly rather than skip when
+# it cannot be read: an unreadable issuer is not a passing result.
+if [[ -n "$EXPECT_ISSUER" ]]; then
+    issuer=$(openssl x509 -in "$TMPDIR/issued.pem" -noout -issuer 2>/dev/null |
+        sed 's/^issuer=//')
+    if [[ -z "$issuer" ]]; then
+        echo -e "  ${RED}FAIL${NC} issued certificate carries no readable issuer"
+        ((failed++))
+    elif [[ "$issuer" == *"$EXPECT_ISSUER"* ]]; then
+        echo -e "  ${GREEN}PASS${NC} issued by the expected CA: $issuer"
+        ((passed++))
+    else
+        echo -e "  ${RED}FAIL${NC} wrong issuer — kipuka may have signed this itself"
+        echo "         expected to contain: $EXPECT_ISSUER"
+        echo "         got:                 $issuer"
+        ((failed++))
+    fi
+else
+    skip_test "issuer provenance" "EXPECT_ISSUER not set for profile ${VERIFY_PROFILE}"
 fi
 
 # Two requests must not return the same key.

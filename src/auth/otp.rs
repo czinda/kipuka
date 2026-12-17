@@ -170,7 +170,7 @@ pub async fn try_extract_otp(
 /// Admit failure tracking only for entities with an administratively provisioned,
 /// currently usable OTP. This lookup never exposes the token or its hash.
 async fn has_active_otp(app: &Arc<AppState>, entity_id: &str) -> Result<bool, sqlx::Error> {
-    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let now = crate::timestamp::millis(time::OffsetDateTime::now_utc());
     sqlx::query_scalar::<_, i64>(crate::db::pg_sql(
         "SELECT id FROM otp_tokens WHERE entity_id = ? AND revoked = ? \
          AND expires_at > ? AND current_uses < max_uses LIMIT 1",
@@ -247,7 +247,7 @@ async fn validate_otp(app: &Arc<AppState>, entity_id: &str, otp_value: &str) -> 
     // Hash the incoming OTP value with SHA-256 (RHELBU-3536 R11).
     let incoming_hash = hex::encode(Sha256::digest(otp_value.as_bytes()));
 
-    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let now = crate::timestamp::millis(time::OffsetDateTime::now_utc());
 
     // Phase 1: SELECT with token_hash in WHERE to find the exact matching
     // token. The DB comparison is not timing-safe, but we verify with a

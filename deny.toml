@@ -53,5 +53,5 @@ unknown-git = "deny"
 required-git-spec = "rev"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = [
-    "https://github.com/czinda/synta.git",
+    "https://forge.fedoraproject.org/freeipa/synta.git",
 ]

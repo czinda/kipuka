@@ -455,12 +455,15 @@ impl OcspClient {
         let encoded = synta::OctetStringRef::new(nonce)
             .to_der()
             .map_err(|e| OcspError::RequestBuild(e.to_string()))?;
-        request.tbs_request.request_extensions = Some(vec![synta_certificate::Extension {
-            extn_id: synta::ObjectIdentifier::new(&[1, 3, 6, 1, 5, 5, 7, 48, 1, 2])
-                .map_err(|e| OcspError::RequestBuild(e.to_string()))?,
-            critical: None,
-            extn_value: synta::OctetStringRef::new(&encoded),
-        }]);
+        request.tbs_request.request_extensions = Some(
+            vec![synta_certificate::Extension {
+                extn_id: synta::ObjectIdentifier::new(&[1, 3, 6, 1, 5, 5, 7, 48, 1, 2])
+                    .map_err(|e| OcspError::RequestBuild(e.to_string()))?,
+                critical: None,
+                extn_value: synta::OctetStringRef::new(&encoded),
+            }]
+            .into(),
+        );
         request
             .to_der()
             .map_err(|e| OcspError::RequestBuild(e.to_string()))
@@ -667,13 +670,13 @@ impl OcspClient {
         if !trusted {
             return Err(invalid("no authorized OCSP signature".into()));
         }
-        let now = chrono::Utc::now();
+        let now = time::OffsetDateTime::now_utc();
         let convert = |t: &synta::GeneralizedTime| {
             crate::auth::certificate::time(&synta_certificate::Time::GeneralTime(t.clone()))
                 .map_err(OcspError::Parse)
         };
         let produced = convert(&basic_response.tbs_response_data.produced_at)?;
-        if produced > now + chrono::Duration::seconds(300) {
+        if produced > now + time::Duration::seconds(300) {
             return Err(OcspError::Parse("future OCSP producedAt".into()));
         }
         if let Some(expected) = nonce {
@@ -711,19 +714,20 @@ impl OcspClient {
                 let expires = if let Some(next) = &single.next_update {
                     convert(next)?
                 } else {
-                    updated + chrono::Duration::seconds(3600)
+                    updated
+                        .checked_add(time::Duration::hours(1))
+                        .ok_or_else(|| OcspError::Parse("OCSP update time overflow".into()))?
                 };
-                if updated > now + chrono::Duration::seconds(300)
+                if updated > now + time::Duration::seconds(300)
                     || expires <= now
                     || expires <= updated
-                    || produced < updated - chrono::Duration::seconds(300)
+                    || produced < updated - time::Duration::seconds(300)
                 {
                     return Err(OcspError::Parse(
                         "stale or invalid OCSP update interval".into(),
                     ));
                 }
-                *valid_for = (expires - now)
-                    .to_std()
+                *valid_for = Duration::try_from(expires - now)
                     .map_err(|e| OcspError::Parse(e.to_string()))?;
                 // Match found — extract the cert status.
                 return match &single.cert_status {
@@ -969,6 +973,34 @@ mod tests {
 
         let unknown = OcspStatus::Unknown;
         assert_eq!(unknown, OcspStatus::Unknown);
+    }
+
+    #[test]
+    fn ocsp_request_encodes_nonce_as_one_noncritical_extension() {
+        let client = OcspClient::new(OcspConfig::default());
+        let id = CertId {
+            hash_algorithm: "2.16.840.1.101.3.4.2.1".to_string(),
+            issuer_name_hash: vec![1; 32],
+            issuer_key_hash: vec![2; 32],
+            serial_number: vec![3],
+        };
+        let nonce = [0x42; 16];
+        let der = client
+            .build_ocsp_request_with_nonce(&id, Some(&nonce))
+            .unwrap();
+        let request = synta_certificate::ocsp_2024_88_types::OCSPRequest::from_der(&der).unwrap();
+        let extensions = request.tbs_request.request_extensions.unwrap();
+        assert_eq!(extensions.len(), 1);
+        let extension = &extensions[0];
+        assert_eq!(
+            extension.extn_id,
+            synta::ObjectIdentifier::new(&[1, 3, 6, 1, 5, 5, 7, 48, 1, 2]).unwrap()
+        );
+        assert!(extension.critical.is_none());
+        assert_eq!(
+            extension.extn_value.as_bytes(),
+            synta::OctetStringRef::new(&nonce).to_der().unwrap()
+        );
     }
 
     #[test]

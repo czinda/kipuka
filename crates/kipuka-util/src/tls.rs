@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rustls::crypto::ring as ring_provider;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tracing::{debug, info, warn};
@@ -90,7 +90,7 @@ impl TlsConfigBuilder {
             source: e,
         })?;
 
-        let certs: Vec<CertificateDer<'static>> = rustls_pemfile::certs(&mut &pem_data[..])
+        let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(&pem_data)
             .filter_map(|r| r.ok())
             .collect();
 
@@ -130,7 +130,9 @@ impl TlsConfigBuilder {
             }
         }
 
-        let key = rustls_pemfile::private_key(&mut &pem_data[..])
+        let key = PrivateKeyDer::pem_slice_iter(&pem_data)
+            .next()
+            .transpose()
             .map_err(|e| TlsError::Config(format!("key parse error: {e}")))?
             .ok_or_else(|| TlsError::NoPrivateKey {
                 path: path.display().to_string(),
@@ -150,7 +152,7 @@ impl TlsConfigBuilder {
         })?;
 
         let mut root_store = rustls::RootCertStore::empty();
-        let ca_certs: Vec<CertificateDer<'static>> = rustls_pemfile::certs(&mut &pem_data[..])
+        let ca_certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(&pem_data)
             .filter_map(|r| r.ok())
             .collect();
 

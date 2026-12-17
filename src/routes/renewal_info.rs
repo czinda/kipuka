@@ -25,7 +25,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
-use chrono::{DateTime, Duration, Utc};
+use time::{Duration, OffsetDateTime};
 
 use crate::error::KipukaError;
 use crate::state::AppState;
@@ -162,7 +162,9 @@ pub async fn get_renewal_info(
     // (the draft MUST NOT have end <= start).  With window_days=1 both would
     // equal `not_after - 1d`; with window_days=0, end would precede start.
     let window_days = std::cmp::max(state.config.est.renewal_window_days, 2) as i64;
-    let window_start = not_after - Duration::days(window_days);
+    let window_start = not_after
+        .checked_sub(Duration::days(window_days))
+        .ok_or_else(|| KipukaError::Internal("renewal window exceeds timestamp range".into()))?;
     let window_end = not_after - Duration::days(1);
 
     // Defensive: ensure start < end even if Duration arithmetic overflows.
@@ -173,8 +175,8 @@ pub async fn get_renewal_info(
 
     let body = serde_json::json!({
         "suggestedWindow": {
-            "start": window_start.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-            "end": window_end.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            "start": crate::timestamp::seconds(window_start),
+            "end": crate::timestamp::seconds(window_end),
         }
     });
 
@@ -334,20 +336,10 @@ fn parse_der_length(data: &[u8]) -> Option<(usize, usize)> {
 ///
 /// The DB stores timestamps as ISO 8601 strings (e.g.,
 /// `"2026-07-25T00:00:00Z"`).  We try multiple common formats.
-fn parse_not_after(s: &str) -> Option<DateTime<Utc>> {
-    // Try RFC 3339 first (most common in our DB).
-    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
-        return Some(dt.with_timezone(&Utc));
-    }
-    // Try the format without timezone suffix (assume UTC).
-    if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S") {
-        return Some(dt.and_utc());
-    }
-    // Try with fractional seconds.
-    if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f") {
-        return Some(dt.and_utc());
-    }
-    None
+fn parse_not_after(s: &str) -> Option<OffsetDateTime> {
+    crate::timestamp::parse(s)
+        .or_else(|_| crate::timestamp::parse(&format!("{s}Z")))
+        .ok()
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────────
@@ -355,8 +347,6 @@ fn parse_not_after(s: &str) -> Option<DateTime<Utc>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Datelike;
-    use chrono::Timelike;
 
     #[test]
     fn parse_aki_from_well_formed_der() {
@@ -396,7 +386,7 @@ mod tests {
     fn parse_not_after_rfc3339() {
         let dt = parse_not_after("2026-07-25T00:00:00Z").unwrap();
         assert_eq!(dt.year(), 2026);
-        assert_eq!(dt.month(), 7);
+        assert_eq!(dt.month(), time::Month::July);
         assert_eq!(dt.day(), 25);
     }
 
@@ -404,6 +394,12 @@ mod tests {
     fn parse_not_after_no_tz() {
         let dt = parse_not_after("2026-07-25T12:30:00").unwrap();
         assert_eq!(dt.hour(), 12);
+        let fractional = parse_not_after("2026-07-25T12:30:00.125").unwrap();
+        assert_eq!(fractional.millisecond(), 125);
+        assert_eq!(
+            Some(fractional),
+            parse_not_after("2026-07-25T14:30:00.125+02:00")
+        );
     }
 
     #[test]

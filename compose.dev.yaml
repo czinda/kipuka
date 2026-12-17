@@ -64,3 +64,9 @@ services:
   kipuka-sskg-hsm:
     build: *kipuka_build
     image: localhost/kipuka:dev
+
+  # Defined in compose.dogtag.yaml; listed here so that layering both
+  # overrides builds it from the working tree like the rest.
+  kipuka-dogtag:
+    build: *kipuka_build
+    image: localhost/kipuka:dev

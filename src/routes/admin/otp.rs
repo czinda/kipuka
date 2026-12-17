@@ -145,6 +145,23 @@ pub async fn generate_otp(
     let ttl = req.ttl_seconds.unwrap_or(otp_config.ttl_seconds);
     let max_usage = req.max_usage.unwrap_or(otp_config.max_usage);
 
+    let Some(expiry) = i64::try_from(ttl)
+        .ok()
+        .and_then(|seconds| {
+            time::OffsetDateTime::now_utc().checked_add(time::Duration::seconds(seconds))
+        })
+        .filter(|dt| dt.year() <= 9999)
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "invalid_ttl", "detail": "OTP expiration is outside the supported range"
+            })),
+        )
+            .into_response();
+    };
+    let expires_at = crate::timestamp::millis(expiry);
+
     // Generate the OTP token with configured entropy.
     let entropy_bytes = (otp_config.entropy_bits / 8) as usize;
     let mut raw = vec![0u8; entropy_bytes];
@@ -166,10 +183,6 @@ pub async fn generate_otp(
 
     // Hash the token with SHA-256 before storing (RHELBU-3536 R11).
     let token_hash = hex::encode(Sha256::digest(token.as_bytes()));
-
-    let now = chrono::Utc::now();
-    let expires_at = (now + chrono::Duration::seconds(ttl as i64))
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
 
     // Insert the hashed token into the database.
     let insert_result = sqlx::query(crate::db::pg_sql(
@@ -229,7 +242,7 @@ pub async fn list_otps(_admin: AdminAuth, State(state): State<Arc<AppState>>) ->
             .into_response();
     }
 
-    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let now = crate::timestamp::millis(time::OffsetDateTime::now_utc());
 
     let rows: Vec<OtpRow> = match sqlx::query_as(crate::db::pg_sql(
         "SELECT id, entity_id, expires_at, max_uses, current_uses, created_at \
@@ -313,7 +326,7 @@ pub async fn revoke_otp(
         "UPDATE otp_tokens SET revoked = ?, revoked_at = ? WHERE id = ?",
     ))
     .bind(true)
-    .bind(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+    .bind(crate::timestamp::millis(time::OffsetDateTime::now_utc()))
     .bind(otp_id)
     .execute(&state.db)
     .await;

@@ -8,7 +8,7 @@
 #   rpmbuild/SRPMS/kipuka-*.src.rpm
 #
 # Requirements:
-#   - cargo, rust >= 1.88
+#   - cargo, rust >= 1.97.1 (kipuka.spec)
 #   - rpm-build, rpmdevtools
 set -euo pipefail
 
@@ -29,7 +29,7 @@ git archive --format=tar.gz --prefix="${CRATE}-${VERSION}/" HEAD \
 
 # 2. Vendor all dependencies
 echo "--- Vendoring dependencies ---"
-cargo vendor --versioned-dirs vendor/
+cargo vendor --locked --versioned-dirs vendor/ > "${TOPDIR}/SOURCES/vendor-config.toml"
 
 # 3. Create vendor tarball
 echo "--- Creating vendor tarball ---"

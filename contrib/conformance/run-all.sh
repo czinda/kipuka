@@ -52,12 +52,12 @@ if [[ "$DEPLOY" == "true" ]]; then
     echo -e "${BOLD}Regenerating test PKI...${NC}"
     "$REPO_DIR/contrib/local-dev/setup-ca.sh" --clean
 
-    # Detect platform for container image tag
-    case "$(uname -m)" in
-        aarch64|arm64) IMAGE_TAG="latest-arm64" ;;
-        *)             IMAGE_TAG="latest" ;;
-    esac
-    KIPUKA_IMAGE="quay.io/czinda/kipuka:${IMAGE_TAG}"
+    # CI publishes :latest (x86_64), :<commit sha> and :<git tag> only; no
+    # job in this repository builds a per-architecture tag.  On a non-x86_64
+    # host :latest runs under emulation, or set KIPUKA_IMAGE to an image
+    # built locally from Containerfile.
+    KIPUKA_IMAGE="${KIPUKA_IMAGE:-quay.io/czinda/kipuka:latest}"
+    IMAGE_TAG="${KIPUKA_IMAGE##*:}"
 
     echo -e "${BOLD}Pulling fresh image ($IMAGE_TAG)...${NC}"
     podman pull "$KIPUKA_IMAGE" 2>&1 | tail -1

@@ -6,9 +6,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 use tracing::{debug, info};
 use uuid::Uuid;
 
@@ -31,9 +31,11 @@ pub struct OtpRecord {
     /// Enrollment profile to apply.
     pub profile: String,
     /// Creation timestamp.
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "crate::timestamp")]
+    pub created_at: OffsetDateTime,
     /// Expiration timestamp.
-    pub expires_at: DateTime<Utc>,
+    #[serde(with = "crate::timestamp")]
+    pub expires_at: OffsetDateTime,
     /// Maximum number of allowed uses.
     pub max_uses: u32,
     /// Current number of completed uses.
@@ -140,7 +142,7 @@ impl OtpStore for InMemoryOtpStore {
     }
 
     async fn cleanup_expired(&self) -> OtpResult<u64> {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let mut records = self.records.write();
         let before = records.len();
         records.retain(|_, r| r.expires_at > now);
@@ -218,8 +220,8 @@ impl DbOtpStore {
 impl OtpStore for DbOtpStore {
     async fn insert(&self, record: OtpRecord) -> OtpResult<()> {
         let token_hash_hex = hex::encode(&record.token_hash);
-        let expires_at_str = record.expires_at.to_rfc3339();
-        let created_at_str = record.created_at.to_rfc3339();
+        let expires_at_str = crate::timestamp::database(record.expires_at);
+        let created_at_str = crate::timestamp::database(record.created_at);
 
         debug!(
             entity_id = %record.entity_id,
@@ -296,12 +298,10 @@ impl OtpStore for DbOtpStore {
                     OtpError::StorageError(format!("invalid hex in token_hash: {e}"))
                 })?;
 
-                let created_at = chrono::DateTime::parse_from_rfc3339(&created_str)
-                    .map(|dt| dt.with_timezone(&Utc))
+                let created_at = crate::timestamp::parse(&created_str)
                     .map_err(|e| OtpError::StorageError(format!("invalid created_at: {e}")))?;
 
-                let expires_at = chrono::DateTime::parse_from_rfc3339(&expires_str)
-                    .map(|dt| dt.with_timezone(&Utc))
+                let expires_at = crate::timestamp::parse(&expires_str)
                     .map_err(|e| OtpError::StorageError(format!("invalid expires_at: {e}")))?;
 
                 Ok(Some(OtpRecord {
@@ -348,7 +348,7 @@ impl OtpStore for DbOtpStore {
 
     async fn revoke(&self, id: &Uuid) -> OtpResult<()> {
         let db_id = Self::uuid_to_id(id);
-        let now_str = Utc::now().to_rfc3339();
+        let now_str = crate::timestamp::database(OffsetDateTime::now_utc());
 
         let sql = self.sql("UPDATE otp_tokens SET revoked = 1, revoked_at = ? WHERE id = ?");
 
@@ -368,7 +368,7 @@ impl OtpStore for DbOtpStore {
     }
 
     async fn cleanup_expired(&self) -> OtpResult<u64> {
-        let now_str = Utc::now().to_rfc3339();
+        let now_str = crate::timestamp::database(OffsetDateTime::now_utc());
 
         let sql = self.sql("DELETE FROM otp_tokens WHERE expires_at < ?");
 
@@ -488,8 +488,8 @@ mod tests {
             entity_id: "expired.example.com".into(),
             label: "expired".into(),
             profile: "default".into(),
-            created_at: Utc::now() - chrono::Duration::hours(2),
-            expires_at: Utc::now() - chrono::Duration::hours(1),
+            created_at: OffsetDateTime::now_utc() - time::Duration::hours(2),
+            expires_at: OffsetDateTime::now_utc() - time::Duration::hours(1),
             max_uses: 1,
             current_uses: 0,
             revoked: false,

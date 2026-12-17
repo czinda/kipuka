@@ -677,7 +677,7 @@ pub async fn post_cms_fullcmc(
     }
 
     // Parse PKIData to extract controls and certification requests.
-    let pki_data = synta_cmc::parser::parse_pki_data(&pki_data_der)
+    let pki_data = crate::ca::protocol::parse_cmc_data(&pki_data_der)
         .map_err(|e| KipukaError::BadRequest(format!("CMC PKIData parse failed: {e}")))?;
 
     let transaction_id = synta_cmc::controls::extract_transaction_id(&pki_data.control_sequence);

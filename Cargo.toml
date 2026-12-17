@@ -13,19 +13,19 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.95"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/czinda/kipuka"
 
 [workspace.dependencies]
-# ASN.1 / X.509 / CMS (Synta)
-synta = { git = "https://github.com/czinda/synta.git", rev = "1fbba09dd92fdd37ac87426c0cac202c36bd55fe" }
-synta-certificate = { git = "https://github.com/czinda/synta.git", rev = "1fbba09dd92fdd37ac87426c0cac202c36bd55fe", features = ["openssl"] }
-synta-x509-verification = { git = "https://github.com/czinda/synta.git", rev = "1fbba09dd92fdd37ac87426c0cac202c36bd55fe" }
-synta-cmc = { git = "https://github.com/czinda/synta.git", rev = "1fbba09dd92fdd37ac87426c0cac202c36bd55fe" }
-synta-krb5 = { git = "https://github.com/czinda/synta.git", rev = "1fbba09dd92fdd37ac87426c0cac202c36bd55fe", features = ["std"] }
+# ASN.1 / X.509 / CMS (Fedora Forge Synta v0.5.2)
+synta = { git = "https://forge.fedoraproject.org/freeipa/synta.git", rev = "0a1d4bcc380bb0ed4b075b58796ecf61664c3967" }
+synta-certificate = { git = "https://forge.fedoraproject.org/freeipa/synta.git", rev = "0a1d4bcc380bb0ed4b075b58796ecf61664c3967", features = ["openssl"] }
+synta-x509-verification = { git = "https://forge.fedoraproject.org/freeipa/synta.git", rev = "0a1d4bcc380bb0ed4b075b58796ecf61664c3967" }
+synta-cmc = { git = "https://forge.fedoraproject.org/freeipa/synta.git", rev = "0a1d4bcc380bb0ed4b075b58796ecf61664c3967" }
+synta-krb5 = { git = "https://forge.fedoraproject.org/freeipa/synta.git", rev = "0a1d4bcc380bb0ed4b075b58796ecf61664c3967", features = ["std"] }
 
 # Web framework
 axum = { version = "0.8", features = ["macros"] }
@@ -49,14 +49,14 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "logg
 # would re-enable rustls/aws_lc_rs through feature unification however
 # rustls itself is declared.  Mirror the default set with ring.
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
-rustls-pemfile = "2"
-rustls-native-ossl = "0.1.13"
+# Keep both native-ossl dependencies on the same line as synta-certificate.
+rustls-native-ossl = "0.4.0"
 
 # PKCS#11 / HSM
 cryptoki = "0.12"
 
 # Database
-sqlx = { version = "0.9", features = ["runtime-tokio", "any", "sqlite", "postgres", "mysql", "migrate", "chrono"] }
+sqlx = { version = "0.9", features = ["runtime-tokio", "any", "sqlite", "postgres", "mysql", "migrate", "time"] }
 
 # Serialization
 serde = { version = "1", features = ["derive"] }
@@ -69,7 +69,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 
 # Crypto
-native-ossl = "0.1"
+native-ossl = "0.4.0"
 rand = "0.10"
 sha2 = "0.11"
 hmac = "0.13"
@@ -82,8 +82,7 @@ thiserror = "2"
 anyhow = "1"
 
 # Time
-chrono = { version = "0.4", features = ["serde"] }
-time = "0.3"
+time = { version = "0.3", features = ["formatting", "macros", "parsing", "serde"] }
 
 # HTTP client
 # native-tls: OpenSSL 3.5+ handles ML-DSA-87 cert parsing + TLS.
@@ -152,7 +151,6 @@ hyper-util.workspace = true
 tokio.workspace = true
 rustls.workspace = true
 tokio-rustls.workspace = true
-rustls-pemfile.workspace = true
 rustls-native-ossl.workspace = true
 sqlx.workspace = true
 serde.workspace = true
@@ -170,7 +168,7 @@ subtle.workspace = true
 zeroize.workspace = true
 thiserror.workspace = true
 anyhow.workspace = true
-chrono.workspace = true
+time.workspace = true
 clap.workspace = true
 indexmap.workspace = true
 url.workspace = true
