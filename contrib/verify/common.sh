@@ -135,6 +135,11 @@ json_field() {
 }
 
 # ── Server check ────────────────────────────────────────────────────────
+# The compose profile named in the "start the server" hint.  A script
+# whose endpoint is off in the default profile overrides it, so the hint
+# names a profile that actually serves the endpoint under test.
+VERIFY_PROFILE="${VERIFY_PROFILE:-sqlite}"
+
 # require_server — check kipuka is responding, exit if not
 require_server() {
     local code
@@ -142,7 +147,31 @@ require_server() {
     if [[ "$code" == "000" ]] || [[ -z "$code" ]]; then
         echo -e "${RED}ERROR: Kipuka server is not responding at $EST_URL${NC}"
         echo "Start the server first:"
-        echo "  podman compose --profile sqlite up"
+        # The dogtag profile's services (dogtag-ca, kipuka-dogtag) are
+        # declared only in compose.dogtag.yaml; without that -f the command
+        # starts nothing.  compose.dev.yaml stays last so its build/image
+        # override wins over compose.dogtag.yaml's published image.
+        local files="-f compose.yaml"
+        if [[ "${VERIFY_PROFILE}" == "dogtag" ]]; then
+            files="${files} -f compose.dogtag.yaml"
+        fi
+        files="${files} -f compose.dev.yaml"
+        echo "  podman compose ${files} \\"
+        echo "      --profile ${VERIFY_PROFILE} up -d"
+        echo
+        echo "compose.dev.yaml builds from this working tree.  Without it compose"
+        echo "runs the published image, which does not carry local changes."
+        if [[ "${VERIFY_PROFILE}" != "sqlite" ]]; then
+            echo "This check needs the '${VERIFY_PROFILE}' profile, not 'sqlite':"
+            echo "see contrib/local-dev/kipuka-${VERIFY_PROFILE}.toml for what it enables."
+        fi
+        if [[ "${VERIFY_PROFILE}" == "dogtag" ]]; then
+            echo
+            echo "The first dogtag start installs a CA and a KRA inside the"
+            echo "container and takes several minutes; kipuka waits on the CA's"
+            echo "health check.  Watch it with:"
+            echo "  podman logs -f kipuka-dogtag-ca"
+        fi
         exit 1
     fi
     echo "Server responding ($DB_BACKEND backend)"

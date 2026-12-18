@@ -14,6 +14,7 @@ use std::sync::Arc;
 use kipuka_coap::CoapError;
 use kipuka_coap::dtls::ClientCertInfo;
 use kipuka_coap::server::{AuditInfo, EstOperation, EstResponse};
+use zeroize::Zeroizing;
 
 use crate::error::KipukaError;
 use crate::routes::LabelExtractor;
@@ -409,11 +410,26 @@ fn handle_serverkeygen(
         ));
     }
 
+    // An authenticated peer is required, and this is not optional policy.
+    //
+    // `CoapEstHandler::handle` already refuses this operation without a client
+    // certificate, so in the current dispatch path `client_cert` is always
+    // `Some` here. Repeating the requirement is deliberate: this function hands
+    // back *private key material*, `authorize_csr_der` below is a no-op unless
+    // the label opts in, and the alternative was an `unwrap_or("")` that would
+    // quietly authorize against an empty identity if a future caller reached
+    // this function by another route. Fail instead of guessing.
+    let client_cert = client_cert.ok_or_else(|| {
+        CoapError::Unauthorized(
+            "server-side key generation requires an authenticated client certificate".into(),
+        )
+    })?;
+
     let label_ex = resolve_label(state, label)?;
     let ca_id = label_ex.ca_id().to_string();
 
     if state.dogtag.is_some() {
-        return Err(CoapError::Internal(
+        return Err(CoapError::Forbidden(
             "server-side key generation for a Dogtag-backed CA is available over the \
              HTTP transport only"
                 .into(),
@@ -422,7 +438,7 @@ fn handle_serverkeygen(
 
     // Enrollment authorization (NIAP CA PP FDP_ACF.1): bind the names in the
     // template to the authenticated DTLS identity, as the HTTP path does.
-    let identity = client_cert.map(|c| c.subject_dn.as_str()).unwrap_or("");
+    let identity = client_cert.subject_dn.as_str();
     if let Err(reason) =
         crate::auth::enroll_authz::authorize_csr_der(csr_der, identity, &label_ex.enroll_policy())
     {
@@ -441,18 +457,22 @@ fn handle_serverkeygen(
     // not generate is a client error, never a silent substitution.
     let key_type = crate::routes::serverkeygen::negotiate_key_type(csr_der)
         .map_err(|e| CoapError::InvalidMessage(e.to_string()))?;
+    crate::routes::serverkeygen::reject_local_kem_key_type(&key_type)
+        .map_err(|e| CoapError::InvalidMessage(e.to_string()))?;
 
     let keygen_config = crate::routes::serverkeygen::keygen_config(state);
     let keygen_result =
         crate::ca::keygen::generate_key_pair(&key_type, &keygen_config, state.hsm.as_deref())
             .map_err(|e| CoapError::Internal(format!("key generation failed: {e}")))?;
 
+    // A refusal from `build_keygen_csr` is caused by the client's template, so
+    // it is a 4.00, not the 5.00 that `CoapError::Internal` renders.
     let new_csr_der = crate::routes::serverkeygen::build_keygen_csr(
         csr_der,
         &keygen_result.public_key_der,
         &keygen_result.private_key_der,
     )
-    .map_err(|e| CoapError::Internal(format!("CSR construction failed: {e}")))?;
+    .map_err(|e| CoapError::InvalidMessage(format!("CSR construction failed: {e}")))?;
 
     let ca = state
         .get_ca(&ca_id)
@@ -507,11 +527,35 @@ fn handle_serverkeygen(
     ))
     .map_err(|e| CoapError::Internal(format!("PKCS#7 wrap failed: {e}")))?;
 
-    let payload = kipuka_coap::multipart::encode_multipart_core(&[
+    // Honour `[est].serverkeygen_encrypt_key` here too.
+    //
+    // The HTTP handler routes every key part through `prepare_key_part`, which
+    // refuses rather than answer a confidentiality policy in the clear. This
+    // transport used to emit cleartext PKCS#8 unconditionally, so an operator
+    // who had set the policy was served exactly what they had forbidden — and
+    // over plaintext CoAP, since DTLS is not wired (#9). The recipient is the
+    // authenticated client certificate required above, so unlike HTTP there is
+    // always a key to encrypt to.
+    let (key_part, key_format) = if state.config.est.serverkeygen_encrypt_key {
+        let enveloped = crate::auth::cms_auth::build_cms_enveloped_data(
+            &keygen_result.private_key_der,
+            &client_cert.der_bytes,
+            &state.config.est.serverkeygen_encryption_algorithm,
+        )
+        .map_err(|e| CoapError::Internal(format!("private key encryption failed: {e}")))?;
         (
+            Zeroizing::new(enveloped),
+            kipuka_coap::content_format::APPLICATION_PKCS7_MIME_SERVER_GEN_TYPE,
+        )
+    } else {
+        (
+            Zeroizing::new(keygen_result.private_key_der.to_vec()),
             kipuka_coap::content_format::APPLICATION_PKCS8,
-            keygen_result.private_key_der.as_slice(),
-        ),
+        )
+    };
+
+    let payload = kipuka_coap::multipart::encode_multipart_core(&[
+        (key_format, key_part.as_slice()),
         (
             kipuka_coap::content_format::APPLICATION_PKCS7_MIME_CERTS_ONLY,
             &pkcs7_der,
@@ -520,17 +564,18 @@ fn handle_serverkeygen(
 
     tokio::runtime::Handle::try_current()
         .map_err(|_| CoapError::Internal("CoAP runtime unavailable".into()))?
-        .block_on(crate::db::enrollment::record_server_generated_key(
-            state,
-            &ca_id,
-            label,
-            "Dtls",
-            identity,
-            csr_der,
-            &key_type,
-            &crate::db::enrollment::KeyArchival::NotArchived,
-        ))
-        .map_err(|e| CoapError::Internal(e.to_string()))?;
+        .block_on(
+            crate::db::enrollment::record_server_generated_key_best_effort(
+                state,
+                &ca_id,
+                label,
+                "Dtls",
+                identity,
+                csr_der,
+                &key_type,
+                &crate::db::enrollment::KeyArchival::NotArchived,
+            ),
+        );
 
     tracing::info!(
         ca_id = %ca_id,

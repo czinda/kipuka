@@ -39,6 +39,16 @@ container-verify:
         --output "type=oci,dest=$dockerfile_dir/verified-image.tar"
 
 # Publication still requires a dedicated Podman shell runner and all prior stages.
+#
+# RETIRED. This job never ran — docs/ci-gitlab.md records that no runner
+# tagged `shell` with Podman was ever provided — and the GitLab instance it
+# targeted is gone. Publication is .github/workflows/publish.yml, which builds
+# amd64 and arm64 on native GitHub runners and pushes a manifest to quay.io.
+#
+# Do not re-enable this job alongside that workflow: it builds on a single
+# x86_64 runner and pushes a single-platform image to :latest, so whichever
+# finished last would win, and a win here would replace the multi-architecture
+# manifest with an amd64-only image.
 container-publish:
   stage: deploy
   tags: [shell]

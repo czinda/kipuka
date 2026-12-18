@@ -76,11 +76,30 @@ described working code as absent.
   CoAP; DTLS not implemented (#9). ✅ serverkeygen over CoAP returns the key and certificate
   in an RFC 8710 `multipart/core` container; the part ordering has not been re-checked
   against RFC 9148 §5.5 (the IETF hosts are blocked from the build environment) and is
-  pinned by `tests/coap_serverkeygen.rs`. A Dogtag-backed label is HTTP-only (#18).
+  pinned by `tests/coap_serverkeygen.rs`. The CoAP `/skg` path requires an authenticated
+  client certificate and honours `[est].serverkeygen_encrypt_key`, wrapping the key part
+  as CMS EnvelopedData addressed to the requester exactly as the HTTP path does. A Dogtag-backed label is HTTP-only (#18).
 - ✅ SQLite/PostgreSQL/MariaDB database backends (via sqlx Any driver)
-- Container image: quay.io/czinda/kipuka (x86_64 latest, arm64 latest-arm64)
-- API docs: kipuka.dev (GitLab Pages, cargo doc)
-- CI/CD: GitLab CI (see `.gitlab-ci.yml`)
+- Container image: quay.io/czinda/kipuka — the only registry kipuka publishes to.
+  `.github/workflows/publish.yml` builds amd64 and arm64 on native GitHub runners
+  and pushes a multi-arch manifest to `:latest` (default branch), `:<commit sha>`
+  and release tags, plus `:latest-<arch>` aliases. Both architectures build and
+  smoke-test green in CI (`ubuntu-24.04-arm`, ~4 min, no emulation). 🟡 The
+  workflow is gated on the `QUAY_USERNAME`/`QUAY_PASSWORD` repository secrets and
+  **has not yet published**: no pipeline has ever published this image, so every
+  tag on quay was pushed by hand, and `:latest-arm64` is broken — it exits with
+  `libgssapi_krb5.so.2` missing, which matches no commit here, since every
+  revision of `Containerfile` copies that library and CI runs `kipuka --version`
+  inside the built image under `--network none`. Until the first publication,
+  build from `Containerfile` via `compose.dev.yaml` rather than pulling.
+- API docs: kipuka.dev (`cargo doc`). Was published by the retired GitLab pipeline's
+  `pages` job; where the site is served from now is unconfirmed — verify before
+  citing it as current.
+- CI/CD: GitHub Actions — `.github/workflows/ci.yml` (fmt, clippy, test, doc, audit,
+  deny, container build + smoke test on amd64 and arm64) and
+  `.github/workflows/publish.yml` (multi-arch publication to quay.io). The GitLab
+  pipeline under `.gitlab/` is **retired** — that instance is gone; its
+  `container-publish` job never ran. Do not cite `.gitlab-ci.yml` as live CI.
 
 ### Not wired / partial today (see tracking issues #5–#22)
 These are advertised elsewhere but do **not** serve traffic in the current build:

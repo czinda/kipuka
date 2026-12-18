@@ -41,6 +41,15 @@ services:
     build:
       context: ./contrib/dogtag
       dockerfile: Containerfile
+      args:
+        # Which dogtag-pki to install.  A pinned version must exist in the
+        # Fedora release's repositories: 43 does not carry 11.9.0, so that
+        # build fails at dnf with the versions it does carry.  The single
+        # dash is deliberate — ${VAR-default} substitutes only when VAR is
+        # unset, so an explicitly empty DOGTAG_VERSION= reaches the build
+        # and installs whatever the release provides.
+        DOGTAG_VERSION: ${DOGTAG_VERSION-11.9.0}
+        FEDORA_RELEASE: ${FEDORA_RELEASE-46}
     image: localhost/dogtag-ca:dev
     container_name: kipuka-dogtag-ca
     profiles: [dogtag]
@@ -81,8 +90,7 @@ services:
 
   # ── kipuka, backed by Dogtag ─────────────────────────────────────────
   kipuka-dogtag:
-    image: quay.io/czinda/kipuka:latest-arm64
-    # image: quay.io/czinda/kipuka:latest-amd64
+    image: ${KIPUKA_IMAGE:-quay.io/czinda/kipuka:latest}
     container_name: kipuka-est-dogtag
     profiles: [dogtag]
     user: "0:0"

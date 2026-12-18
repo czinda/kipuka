@@ -528,7 +528,7 @@ pub async fn post_cms_serverkeygen(
         enc_alg,
     )?;
 
-    crate::db::enrollment::record_server_generated_key(
+    crate::db::enrollment::record_server_generated_key_best_effort(
         &state,
         ca_id,
         Some(&label.label),
@@ -538,7 +538,7 @@ pub async fn post_cms_serverkeygen(
         &key_type,
         &crate::db::enrollment::KeyArchival::NotArchived,
     )
-    .await?;
+    .await;
 
     state
         .record_audit_event(

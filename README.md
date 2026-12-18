@@ -13,7 +13,7 @@ inspired by the [Akamu](https://codeberg.org/abbra/akamu) ACME server.
 
 | | |
 |---|---|
-| **Container image** | `quay.io/czinda/kipuka` |
+| **Container image** | `quay.io/czinda/kipuka` (`:latest`, x86_64 + arm64) |
 | **API docs** | [kipuka.dev/api/](https://kipuka.dev/api/) |
 | **Project site** | [kipuka.dev](https://kipuka.dev) |
 
@@ -104,9 +104,10 @@ inspired by the [Akamu](https://codeberg.org/abbra/akamu) ACME server.
 ### Container (fastest)
 
 ```bash
-# Pull the container image (no login required)
-podman pull quay.io/czinda/kipuka:latest        # x86_64
-podman pull quay.io/czinda/kipuka:latest-arm64   # arm64
+# Pull the container image (no login required).  :latest is a
+# multi-architecture manifest covering x86_64 and arm64, so the same tag
+# works on both.  Immutable alternatives: :<commit sha> and release tags.
+podman pull quay.io/czinda/kipuka:latest
 
 # Verify the image
 podman run --rm quay.io/czinda/kipuka:latest --version

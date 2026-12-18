@@ -1,8 +1,24 @@
+# Build context exclusions.
+#
+# Patterns without a leading **/ match only at the context root, so a
+# nested checkout — e.g. a local synta clone at ./synta — keeps its own
+# target/ and .git/ in the context and they are copied by `COPY . .`.
+# A debug target/ tree is gigabytes, which overruns the podman machine's
+# virtual disk as "no space left on device" during the COPY layer, long
+# after the step that actually needed the space.
+#
+# Nothing here is needed to build: synta is fetched from its git remote
+# by cargo inside the container (see the [workspace.dependencies] entries
+# in Cargo.toml), not taken from a checkout in the tree.
 target/
+**/target/
 .cargo/
+**/.cargo/
 .git
+**/.git
 AGENTS.md
 .env*
 *.log
+**/*.log
 contrib/local-dev/tls/
 contrib/local-dev/ca/

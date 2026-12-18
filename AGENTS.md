@@ -27,9 +27,18 @@ Built on the Synta ASN.1/X.509 library. Architecture inspired by Akamu ACME serv
 - OCSP stapling, CRL fallback, CSR self-signature validation
 - CoAP/DTLS transport (RFC 7252/9483): EST-coaps enrollment for constrained devices via kipuka-coap
 - SQLite/PostgreSQL/MariaDB database backends (via sqlx Any driver)
-- Container image: quay.io/czinda/kipuka (x86_64 latest, arm64 latest-arm64)
-- API docs: kipuka.dev (GitLab Pages, cargo doc)
-- CI/CD: GitLab CI (see `.gitlab-ci.yml`)
+- Container image: quay.io/czinda/kipuka — `.github/workflows/publish.yml` pushes a
+  multi-arch (amd64 + arm64) manifest to `:latest`, `:<commit sha>` and release tags,
+  gated on the quay repository secrets and not yet published. The images on quay today
+  were pushed by hand; `:latest-arm64` is broken. Until then build from `Containerfile`.
+- API docs: kipuka.dev (`cargo doc`). Was published by the retired GitLab pipeline's
+  `pages` job; where the site is served from now is unconfirmed — verify before
+  citing it as current.
+- CI/CD: GitHub Actions — `.github/workflows/ci.yml` (fmt, clippy, test, doc, audit,
+  deny, container build + smoke test on amd64 and arm64) and
+  `.github/workflows/publish.yml` (multi-arch publication to quay.io). The GitLab
+  pipeline under `.gitlab/` is **retired** — that instance is gone; its
+  `container-publish` job never ran. Do not cite `.gitlab-ci.yml` as live CI.
 
 ## Compliance
 

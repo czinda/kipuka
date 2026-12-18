@@ -563,16 +563,36 @@ pub fn build_cms_enveloped_data(
     // Validate the requested content encryption algorithm.
     let _alg = validate_content_encryption(content_encryption_alg)?;
 
+    // `KeyTransRecipientInfo` needs a key-transport public key. An EC recipient
+    // has none: CMS reaches it through ECDH key agreement
+    // (`KeyAgreeRecipientInfo`, RFC 5652 §6.2.2), which the synta builder below
+    // does not construct. OpenSSL's `CMS_encrypt` picks the right recipient
+    // form per certificate, so a non-RSA recipient goes there whichever content
+    // cipher was configured.
+    //
+    // Before this, `AES-256-CBC` plus an ECDSA client certificate — the common
+    // case for constrained and PQC-oriented deployments, and reachable from
+    // `[est].serverkeygen_encrypt_key` — failed every enrollment with a 500
+    // from the hardcoded RSA-OAEP below.
+    let recipient_is_rsa = openssl::x509::X509::from_der(recipient_cert_der)
+        .and_then(|cert| {
+            cert.public_key()
+                .map(|pk| pk.id() == openssl::pkey::Id::RSA)
+        })
+        .map_err(|e| KipukaError::BadRequest(format!("recipient certificate is invalid: {e}")))?;
+
     // OpenSSL emits AuthEnvelopedData for AES-GCM, preserving authenticated
     // encryption instead of silently substituting CBC.
-    if matches!(
+    let gcm = matches!(
         _alg,
         SupportedContentEncryption::Aes256Gcm | SupportedContentEncryption::Aes128Gcm
-    ) {
-        let cipher = if matches!(_alg, SupportedContentEncryption::Aes256Gcm) {
-            openssl::symm::Cipher::aes_256_gcm()
-        } else {
-            openssl::symm::Cipher::aes_128_gcm()
+    );
+    if gcm || !recipient_is_rsa {
+        let cipher = match _alg {
+            SupportedContentEncryption::Aes256Gcm => openssl::symm::Cipher::aes_256_gcm(),
+            SupportedContentEncryption::Aes128Gcm => openssl::symm::Cipher::aes_128_gcm(),
+            SupportedContentEncryption::Aes256Cbc => openssl::symm::Cipher::aes_256_cbc(),
+            SupportedContentEncryption::Aes128Cbc => openssl::symm::Cipher::aes_128_cbc(),
         };
         let build = || -> Result<Vec<u8>, openssl::error::ErrorStack> {
             let mut recipients = openssl::stack::Stack::new()?;
@@ -586,9 +606,10 @@ pub fn build_cms_enveloped_data(
             .to_der()
         };
         return build().map_err(|e| {
-            KipukaError::Internal(format!("CMS authenticated encryption failed: {e}"))
+            KipukaError::Internal(format!("CMS encryption for this recipient failed: {e}"))
         });
     }
+
     let content_enc_oid: &[u32] = match _alg {
         SupportedContentEncryption::Aes256Cbc => synta_certificate::pkcs12_types::ID_AES256_CBC,
         SupportedContentEncryption::Aes128Cbc => synta_certificate::pkcs12_types::ID_AES128_CBC,

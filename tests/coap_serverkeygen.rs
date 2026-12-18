@@ -9,7 +9,8 @@ mod common;
 
 use kipuka_coap::EstHandler;
 use kipuka_coap::content_format::{
-    APPLICATION_PKCS7_MIME_CERTS_ONLY, APPLICATION_PKCS8, MULTIPART_CORE,
+    APPLICATION_PKCS7_MIME_CERTS_ONLY, APPLICATION_PKCS7_MIME_SERVER_GEN_TYPE, APPLICATION_PKCS8,
+    MULTIPART_CORE,
 };
 use kipuka_coap::dtls::ClientCertInfo;
 use kipuka_coap::server::EstOperation;
@@ -98,12 +99,18 @@ fn decode_multipart_core(payload: &[u8]) -> Vec<(u16, Vec<u8>)> {
 struct Harness {
     handler: Arc<kipuka::routes::coap::CoapEstHandler>,
     client_cert: ClientCertInfo,
+    client_key: PKey<openssl::pkey::Private>,
+    client_x509: openssl::x509::X509,
     template_pub: PKey<openssl::pkey::Public>,
     csr_der: Vec<u8>,
     db: sqlx::Pool<sqlx::Any>,
 }
 
 async fn harness(serverkeygen_enabled: bool) -> Harness {
+    harness_with_encryption(serverkeygen_enabled, false).await
+}
+
+async fn harness_with_encryption(serverkeygen_enabled: bool, encrypt_key: bool) -> Harness {
     let directory = tempfile::tempdir().unwrap();
     let key_file = directory.path().join("coap-ca.pem");
     let mut config: kipuka::config::Config = toml::from_str(&format!(
@@ -116,6 +123,7 @@ async fn harness(serverkeygen_enabled: bool) -> Harness {
         cert_file="/dev/null"
         [est]
         serverkeygen={serverkeygen_enabled}
+        serverkeygen_encrypt_key={encrypt_key}
         [ocsp]
         enabled=false
     "#
@@ -127,17 +135,16 @@ async fn harness(serverkeygen_enabled: bool) -> Harness {
     // Keep the temp dir alive for the duration of the test.
     std::mem::forget(directory);
 
-    let (client_pem, _client_key, _) = common::pki::generate_client_cert(
+    let (client_pem, client_key_pem, _) = common::pki::generate_client_cert(
         "coap-skg-client",
         &server.ca.cert_pem,
         &server.ca.key_pem,
         1,
     );
-    let client_der = openssl::x509::X509::from_pem(&client_pem)
-        .unwrap()
-        .to_der()
-        .unwrap();
+    let client_x509 = openssl::x509::X509::from_pem(&client_pem).unwrap();
+    let client_der = client_x509.to_der().unwrap();
     let client_cert = ClientCertInfo::from_der(&client_der).expect("client cert must parse");
+    let client_key = PKey::private_key_from_pem(&client_key_pem).unwrap();
 
     // RFC 7030 §4.4 template: a placeholder key the server replaces.
     let template_key = PKey::from_rsa(openssl::rsa::Rsa::generate(2048).unwrap()).unwrap();
@@ -161,6 +168,8 @@ async fn harness(serverkeygen_enabled: bool) -> Harness {
             server.state.clone(),
         )),
         client_cert,
+        client_key,
+        client_x509,
         template_pub,
         csr_der,
         db: server.state.db.clone(),
@@ -175,6 +184,21 @@ async fn dispatch(h: &Harness) -> Result<kipuka_coap::server::EstResponse, kipuk
     let cert = h.client_cert.clone();
     tokio::task::spawn_blocking(move || {
         handler.handle(EstOperation::ServerKeygen, None, &csr, None, Some(&cert))
+    })
+    .await
+    .unwrap()
+}
+
+/// Dispatch with no client certificate. DTLS client authentication is not wired
+/// (#9), so this is in fact the shape of every request the listener sees today
+/// — and the shape the handler must refuse.
+async fn dispatch_anonymous(
+    h: &Harness,
+) -> Result<kipuka_coap::server::EstResponse, kipuka_coap::CoapError> {
+    let handler = h.handler.clone();
+    let csr = h.csr_der.clone();
+    tokio::task::spawn_blocking(move || {
+        handler.handle(EstOperation::ServerKeygen, None, &csr, None, None)
     })
     .await
     .unwrap()
@@ -265,4 +289,85 @@ async fn skg_records_the_generated_key_in_the_inventory() {
         "the local path escrows nothing, so the row must not claim the key is recoverable"
     );
     assert_eq!(archive_id, None);
+}
+
+/// An anonymous peer must not receive private key material.
+///
+/// `CoapEstHandler::handle` refuses `ServerKeygen` without a client
+/// certificate alongside the two enrollment operations, and `handle_serverkeygen`
+/// repeats the requirement so the guarantee survives a future caller that does
+/// not go through that dispatch arm. This pins the refusal itself: whichever
+/// gate fires, nothing is issued and nothing is handed back.
+#[tokio::test]
+async fn skg_is_refused_without_an_authenticated_client_certificate() {
+    let h = harness(true).await;
+    let error = dispatch_anonymous(&h)
+        .await
+        .expect_err("/skg must refuse an unauthenticated peer");
+
+    assert!(
+        matches!(
+            error,
+            kipuka_coap::CoapError::Forbidden(_) | kipuka_coap::CoapError::Unauthorized(_)
+        ),
+        "the refusal must be 4.01 or 4.03, got: {error:?}"
+    );
+
+    let issued: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM certificates")
+        .fetch_one(&h.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        issued, 0,
+        "no certificate may be issued to an anonymous peer"
+    );
+}
+
+/// `[est].serverkeygen_encrypt_key` must be honoured on this transport too.
+///
+/// The HTTP path refuses rather than answer the policy in the clear; this one
+/// used to emit cleartext PKCS#8 regardless, over plaintext CoAP.
+#[tokio::test]
+async fn skg_encrypts_the_key_to_the_requester_when_the_policy_requires_it() {
+    let h = harness_with_encryption(true, true).await;
+    let response = dispatch(&h).await.expect("/skg must succeed");
+
+    let parts = decode_multipart_core(&response.payload);
+    assert_eq!(parts.len(), 2);
+    assert_eq!(
+        parts[0].0, APPLICATION_PKCS7_MIME_SERVER_GEN_TYPE,
+        "the key part must be CMS, not cleartext application/pkcs8"
+    );
+    assert!(
+        PKey::private_key_from_pkcs8(&parts[0].1).is_err(),
+        "the key part must not be a readable PKCS#8 private key"
+    );
+
+    // And the requester must be able to get its key back out.
+    let decrypted = openssl::cms::CmsContentInfo::from_der(&parts[0].1)
+        .expect("the key part must be a CMS ContentInfo")
+        .decrypt(&h.client_key, &h.client_x509)
+        .expect("the requester must be able to decrypt with its own certificate");
+    let recovered = PKey::private_key_from_pkcs8(&decrypted).expect("the plaintext must be PKCS#8");
+
+    // It must be the key that was certified, and not the template placeholder.
+    let cert = openssl::x509::X509::from_der(
+        &openssl::pkcs7::Pkcs7::from_der(&parts[1].1)
+            .unwrap()
+            .signed()
+            .unwrap()
+            .certificates()
+            .unwrap()[0]
+            .to_der()
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        recovered.public_eq(&cert.public_key().unwrap()),
+        "the encrypted key must match the certified public key"
+    );
+    assert!(
+        !recovered.public_eq(&h.template_pub),
+        "the template placeholder key must have been replaced"
+    );
 }
