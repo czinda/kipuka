@@ -28,6 +28,7 @@ pub mod kem;
 pub mod kra;
 pub mod pool;
 pub mod profiles;
+pub mod tls;
 
 pub use certs::{CertFilter, CertInfo, RevocationReason};
 pub use client::DogtagClient;
@@ -37,6 +38,7 @@ pub use enroll::{EnrollResult, EnrollStatus, ServerKeygenResult};
 pub use kra::{KeySearchEntry, KraClient};
 pub use pool::DogtagPool;
 pub use profiles::{ProfileConstraints, ProfileDetail, ProfileInfo};
+pub use tls::DogtagTls;
 
 use thiserror::Error;
 

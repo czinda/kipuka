@@ -11,6 +11,7 @@ use reqwest::{Certificate, Client, Identity};
 use tracing::{debug, info, warn};
 
 use crate::config::DogtagConfig;
+use crate::tls::DogtagTls;
 use crate::{DogtagError, DogtagResult};
 
 pub struct DogtagClient {
@@ -23,6 +24,12 @@ pub struct DogtagClient {
 
 impl DogtagClient {
     pub fn new(config: &DogtagConfig) -> DogtagResult<Self> {
+        Self::with_tls(config, &DogtagTls::default())
+    }
+
+    /// Like [`new`](Self::new), with post-quantum-only TLS or a token-held
+    /// agent key.
+    pub fn with_tls(config: &DogtagConfig, tls: &DogtagTls) -> DogtagResult<Self> {
         let is_http = config.ca_url.scheme() == "http";
 
         if config.accept_invalid_certs {
@@ -38,28 +45,39 @@ impl DogtagClient {
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(config.timeout_secs));
 
-        // HTTPS: mTLS with agent cert + basic auth for Dogtag REST authorization
-        // HTTP: basic auth only (no TLS)
-        // skip_mtls: HTTPS with basic auth only (for PQ CAs where NSS cannot
-        //   validate ML-DSA-signed agent cert chains during TLS client auth)
-        if !is_http && !config.skip_mtls {
-            let cert_pem = std::fs::read(&config.agent_cert_file)?;
-            let key_pem = std::fs::read(&config.agent_key_file)?;
-            let identity = Identity::from_pkcs8_pem(&cert_pem, &key_pem).map_err(|e| {
-                DogtagError::TlsError(format!("Failed to load agent identity: {e}"))
-            })?;
-            builder = builder.identity(identity);
-            info!("Dogtag client: HTTPS with mTLS agent cert");
-        } else if !is_http {
-            info!("Dogtag client: HTTPS without mTLS (skip_mtls=true, basic auth only)");
+        if let Some(client) = tls.client_config(config, &config.ca_url)? {
+            builder = builder.tls_backend_preconfigured(client);
+            info!(
+                pqc_only = tls.pqc_only,
+                token_agent_key = tls.agent_key.is_some(),
+                mtls = !config.skip_mtls,
+                "Dogtag client: HTTPS with rustls"
+            );
         } else {
-            info!("Dogtag client: HTTP (no TLS)");
-        }
+            // HTTPS: mTLS with agent cert + basic auth for Dogtag REST authorization
+            // HTTP: basic auth only (no TLS)
+            // skip_mtls: HTTPS with basic auth only (for PQ CAs where NSS cannot
+            //   validate ML-DSA-signed agent cert chains during TLS client auth)
+            if !is_http && !config.skip_mtls {
+                let cert_pem = std::fs::read(&config.agent_cert_file)?;
+                let key_pem = std::fs::read(&config.agent_key_file)?;
+                let identity = Identity::from_pkcs8_pem(&cert_pem, &key_pem).map_err(|e| {
+                    DogtagError::TlsError(format!("Failed to load agent identity: {e}"))
+                })?;
+                builder = builder.identity(identity);
+                info!("Dogtag client: HTTPS with mTLS agent cert");
+            } else if !is_http {
+                info!("Dogtag client: HTTPS without mTLS (skip_mtls=true, basic auth only)");
+            } else {
+                info!("Dogtag client: HTTP (no TLS)");
+            }
 
-        let ca_pem = std::fs::read(&config.ca_cert_file)?;
-        let ca_cert = Certificate::from_pem(&ca_pem)
-            .map_err(|e| DogtagError::TlsError(format!("Failed to load CA certificate: {e}")))?;
-        builder = builder.add_root_certificate(ca_cert);
+            let ca_pem = std::fs::read(&config.ca_cert_file)?;
+            let ca_cert = Certificate::from_pem(&ca_pem).map_err(|e| {
+                DogtagError::TlsError(format!("Failed to load CA certificate: {e}"))
+            })?;
+            builder = builder.add_root_certificate(ca_cert);
+        }
 
         let http = builder
             .build()

@@ -33,6 +33,17 @@ impl Pkcs11SigningKey {
             algorithm,
         }
     }
+
+    /// The token key named by a `pkcs11:` URI, to be used with `cert_der`.
+    ///
+    /// The algorithm comes from the certificate, and the key must produce a
+    /// signature the certificate verifies.
+    pub fn from_uri(hsm: Arc<HsmContext>, uri: &str, cert_der: &[u8]) -> crate::HsmResult<Self> {
+        let key_label = hsm.tls_key_label(uri)?;
+        let algorithm = certificate_algorithm(cert_der)?;
+        verify_tls_key(&hsm, &key_label, cert_der)?;
+        Ok(Self::new(hsm, key_label, algorithm))
+    }
 }
 
 impl SigningKey for Pkcs11SigningKey {

@@ -9,11 +9,13 @@
 //! - CA/B Forum Baseline Requirements for validity and key constraints
 //! - NIAP CA PP FCS_CKM.1 for key generation methods
 
+pub mod dogtag;
 pub mod init;
 pub mod issue;
 pub mod keygen;
 pub mod pool;
 
+pub use dogtag::dogtag_tls;
 pub use init::{CaInitError, CaInstance};
 pub use issue::{IssuanceError, IssuanceResult};
 pub use keygen::{KeyGenError, KeyGenResult, KeyType};

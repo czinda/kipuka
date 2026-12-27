@@ -298,7 +298,7 @@ pub async fn post_serverkeygen(
             })?;
 
             // Build a KRA client from the dogtag config
-            let kra_client = kipuka_dogtag::KraClient::new(dogtag_cfg)
+            let kra_client = kipuka_dogtag::KraClient::with_tls(dogtag_cfg, dogtag_pool.tls())
                 .map_err(|e| KipukaError::Ca(format!("KRA client init: {e}")))?;
 
             // Search KRA for the archived key using the cert subject CN as

@@ -112,29 +112,20 @@ fn build_server_config(
             KipukaError::Tls("tls.key_file is a pkcs11: URI but [hsm] is not configured".into())
         })?;
 
-        let key_label = hsm_ctx
-            .tls_key_label(&config.key_file)
-            .map_err(|e| KipukaError::Tls(format!("HSM TLS key URI: {e}")))?;
-
-        let algorithm = kipuka_hsm::rustls_signer::certificate_algorithm(
-            cert_chain
-                .first()
-                .ok_or_else(|| KipukaError::Tls("empty TLS certificate chain".into()))?
-                .as_ref(),
+        let leaf = cert_chain
+            .first()
+            .ok_or_else(|| KipukaError::Tls("empty TLS certificate chain".into()))?;
+        let signing_key = kipuka_hsm::Pkcs11SigningKey::from_uri(
+            Arc::clone(hsm_ctx),
+            &config.key_file,
+            leaf.as_ref(),
         )
-        .map_err(|e| KipukaError::Tls(format!("HSM TLS certificate: {e}")))?;
+        .map_err(|e| KipukaError::Tls(format!("HSM TLS key: {e}")))?;
 
         info!(
-            key_label = %key_label,
-            algorithm = ?algorithm,
+            key = ?signing_key,
             "TLS server key backed by PKCS#11 HSM (key never leaves HSM)"
         );
-
-        kipuka_hsm::rustls_signer::verify_tls_key(hsm_ctx, &key_label, cert_chain[0].as_ref())
-            .map_err(|e| KipukaError::Tls(format!("HSM TLS key validation: {e}")))?;
-
-        let signing_key =
-            kipuka_hsm::Pkcs11SigningKey::new(Arc::clone(hsm_ctx), key_label, algorithm);
 
         let certified_key = CertifiedKey::new(cert_chain, Arc::new(signing_key));
         with_client_auth.with_cert_resolver(Arc::new(SingleCertResolver(Arc::new(certified_key))))

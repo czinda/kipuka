@@ -4,6 +4,7 @@
 //! integrating with kipuka's HA subsystem (`src/ha/`) for failover and
 //! load balancing.
 
+use crate::tls::DogtagTls;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -53,6 +54,7 @@ struct PoolEntry {
 /// `DogtagPool` is `Send + Sync` and designed to be shared via
 /// `Arc<DogtagPool>` across the async runtime.
 pub struct DogtagPool {
+    tls: DogtagTls,
     entries: parking_lot::RwLock<Vec<PoolEntry>>,
     /// Circuit breaker threshold: mark unhealthy after this many failures.
     failure_threshold: u32,
@@ -70,6 +72,22 @@ impl DogtagPool {
         failure_threshold: u32,
         cooldown_secs: u64,
     ) -> DogtagResult<Self> {
+        Self::with_tls(
+            configs,
+            failure_threshold,
+            cooldown_secs,
+            DogtagTls::default(),
+        )
+    }
+
+    /// Like [`new`](Self::new), with post-quantum-only TLS or a token-held
+    /// agent key for every backend.
+    pub fn with_tls(
+        configs: &[DogtagConfig],
+        failure_threshold: u32,
+        cooldown_secs: u64,
+        tls: DogtagTls,
+    ) -> DogtagResult<Self> {
         if configs.is_empty() {
             return Err(DogtagError::ConfigError(
                 "At least one CA backend is required".into(),
@@ -78,7 +96,7 @@ impl DogtagPool {
 
         let mut entries = Vec::with_capacity(configs.len());
         for config in configs {
-            let client = Arc::new(DogtagClient::new(config)?);
+            let client = Arc::new(DogtagClient::with_tls(config, &tls)?);
             info!(url = client.base_url(), "Added Dogtag CA backend to pool");
             entries.push(PoolEntry {
                 client,
@@ -89,10 +107,16 @@ impl DogtagPool {
         }
 
         Ok(Self {
+            tls,
             entries: parking_lot::RwLock::new(entries),
             failure_threshold,
             cooldown: Duration::from_secs(cooldown_secs),
         })
+    }
+
+    /// The TLS settings the pool's clients use, for building other clients.
+    pub fn tls(&self) -> &DogtagTls {
+        &self.tls
     }
 
     /// Get a healthy client from the pool.

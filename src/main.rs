@@ -260,10 +260,12 @@ async fn run() -> Result<(), String> {
             profile_id = %dogtag_cfg.profile_id,
             "initializing Dogtag PKI client pool"
         );
-        let pool = kipuka_dogtag::DogtagPool::new(
+        let tls = kipuka::ca::dogtag_tls(&config, hsm.as_ref()).map_err(|e| e.to_string())?;
+        let pool = kipuka_dogtag::DogtagPool::with_tls(
             std::slice::from_ref(dogtag_cfg),
             3,  // failure_threshold: mark unhealthy after 3 consecutive failures
             60, // cooldown_secs: wait 60s before re-checking unhealthy backends
+            tls,
         )
         .map_err(|e| format!("Dogtag pool init failed: {e}"))?;
         Some(Arc::new(pool))

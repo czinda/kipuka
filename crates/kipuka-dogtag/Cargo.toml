@@ -7,10 +7,13 @@ license.workspace = true
 description = "Dogtag PKI CA REST API client for kipuka EST server"
 
 [dependencies]
-# native-tls (OpenSSL) for Dogtag mTLS agent authentication.
-# PEM-based key loading for now; PKCS#11 agent keys require
-# OpenSSL 3.x provider API (engine API removed in openssl 0.10.80+).
-reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json", "cookies"] }
+# native-tls (OpenSSL) for Dogtag mTLS agent authentication by default.
+# rustls only where tls.rs passes a preconfigured ClientConfig (pqc_only or a
+# PKCS#11 agent key); with both enabled, reqwest still defaults to native-tls.
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "rustls-no-provider", "json", "cookies"] }
+rustls.workspace = true
+rustls-native-ossl.workspace = true
+kipuka-util.workspace = true
 openssl = "0.10"
 openssl-sys = "0.9"
 serde.workspace = true
