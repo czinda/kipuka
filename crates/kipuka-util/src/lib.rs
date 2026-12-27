@@ -4,10 +4,12 @@
 //! `kipuka` binary and its internal crates:
 //! - [`auth`]: HTTP authentication header parsing (Basic, Bearer, Negotiate)
 //! - [`listen`]: TCP/Unix/systemd socket listeners with graceful shutdown
+//! - [`pqc`]: the post-quantum-only rustls provider
 //! - [`tls`]: TLS configuration, certificate loading, and NIAP CA PP compliance
 
 pub mod auth;
 pub mod listen;
+pub mod pqc;
 pub mod tls;
 
 pub use auth::{AuthCredential, AuthError, BasicChallenge, WWW_AUTHENTICATE_BASIC};

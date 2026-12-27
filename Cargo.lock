@@ -1408,6 +1408,7 @@ version = "0.3.0"
 dependencies = [
  "base64 0.23.1",
  "rustls",
+ "rustls-native-ossl",
  "serde",
  "synta-certificate",
  "thiserror",

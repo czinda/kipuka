@@ -30,7 +30,13 @@ impl std::fmt::Debug for SyntaClientCertVerifier {
 }
 
 impl SyntaClientCertVerifier {
-    pub(super) fn new(roots: &[CertificateDer<'_>], required: bool) -> Result<Self, KipukaError> {
+    /// `provider` is the post-quantum-only provider; `None` uses the process
+    /// default.
+    pub(super) fn new(
+        roots: &[CertificateDer<'_>],
+        required: bool,
+        provider: Option<&Arc<rustls::crypto::CryptoProvider>>,
+    ) -> Result<Self, KipukaError> {
         let store = OwnedStore::try_new(roots.iter().map(|der| der.as_ref()))
             .map_err(|e| KipukaError::Tls(format!("client trust store: {e}")))?;
         let mut root_store = rustls::RootCertStore::empty();
@@ -39,7 +45,14 @@ impl SyntaClientCertVerifier {
                 .add(root.clone().into_owned())
                 .map_err(|e| KipukaError::Tls(format!("invalid CA certificate: {e}")))?;
         }
-        let builder = rustls::server::WebPkiClientVerifier::builder(Arc::new(root_store));
+        let root_store = Arc::new(root_store);
+        let builder = match provider {
+            Some(provider) => rustls::server::WebPkiClientVerifier::builder_with_provider(
+                root_store,
+                Arc::clone(provider),
+            ),
+            None => rustls::server::WebPkiClientVerifier::builder(root_store),
+        };
         let builder = if required {
             builder
         } else {

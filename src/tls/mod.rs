@@ -7,6 +7,7 @@
 //! - Client certificate verification with a dedicated EST truststore
 //!   (RHELBU-3536 R18: separate from admin truststore)
 //! - TLS 1.2+ enforcement (NIAP CA PP FTP_TRP.1)
+//! - Post-quantum-only mode (`pqc_only`): TLS 1.3 with `X25519MLKEM768`
 //! - Channel binding computation for `tls-server-end-point` (RFC 5929)
 //! - OCSP response stapling (RFC 6066 Section 8 / RFC 7633)
 //!
@@ -77,17 +78,29 @@ fn build_server_config(
     // ── Configure TLS protocol versions (FTP_TRP.1: TLS 1.2+) ───────────
     let versions = protocol_versions(&config.min_protocol, &config.max_protocol)?;
 
+    // ── Post-quantum only: explicit provider, TLS 1.3, no fallback ───────
+    let pqc = config
+        .pqc_only
+        .then(kipuka_util::pqc::provider)
+        .transpose()
+        .map_err(|e| KipukaError::Tls(e.to_string()))?;
+
     // ── Configure client authentication ──────────────────────────────────
-    let builder = rustls::ServerConfig::builder_with_protocol_versions(&versions);
+    let builder = match &pqc {
+        Some(provider) => rustls::ServerConfig::builder_with_provider(Arc::clone(provider))
+            .with_protocol_versions(kipuka_util::pqc::PROTOCOL_VERSIONS)
+            .map_err(|e| KipukaError::Tls(format!("post-quantum TLS config: {e}")))?,
+        None => rustls::ServerConfig::builder_with_protocol_versions(&versions),
+    };
 
     // ── Build the authenticated builder (with or without client auth) ────
     let with_client_auth = match config.client_auth {
         ClientAuthMode::Required => {
-            let client_verifier = build_client_verifier(&config.ca_file)?;
+            let client_verifier = build_client_verifier(&config.ca_file, pqc.as_ref())?;
             builder.with_client_cert_verifier(client_verifier)
         }
         ClientAuthMode::Optional => {
-            let client_verifier = build_optional_client_verifier(&config.ca_file)?;
+            let client_verifier = build_optional_client_verifier(&config.ca_file, pqc.as_ref())?;
             builder.with_client_cert_verifier(client_verifier)
         }
         ClientAuthMode::None => builder.with_no_client_auth(),
@@ -186,9 +199,10 @@ fn load_private_key(path: &str) -> Result<PrivateKeyDer<'static>, KipukaError> {
 /// Build a client certificate verifier that requires a valid certificate.
 fn build_client_verifier(
     ca_file: &str,
+    provider: Option<&Arc<rustls::crypto::CryptoProvider>>,
 ) -> Result<Arc<dyn rustls::server::danger::ClientCertVerifier>, KipukaError> {
     let roots = load_cert_chain(ca_file)?;
-    let verifier = client_verifier::SyntaClientCertVerifier::new(&roots, true)?;
+    let verifier = client_verifier::SyntaClientCertVerifier::new(&roots, true, provider)?;
     Ok(Arc::new(verifier))
 }
 
@@ -196,9 +210,10 @@ fn build_client_verifier(
 /// a valid certificate (optional mTLS).
 fn build_optional_client_verifier(
     ca_file: &str,
+    provider: Option<&Arc<rustls::crypto::CryptoProvider>>,
 ) -> Result<Arc<dyn rustls::server::danger::ClientCertVerifier>, KipukaError> {
     let roots = load_cert_chain(ca_file)?;
-    let verifier = client_verifier::SyntaClientCertVerifier::new(&roots, false)?;
+    let verifier = client_verifier::SyntaClientCertVerifier::new(&roots, false, provider)?;
     Ok(Arc::new(verifier))
 }
 
