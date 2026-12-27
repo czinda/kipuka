@@ -325,6 +325,14 @@ mod review_regressions {
     /// Needs the `openssl` command from OpenSSL 3.5 or later.
     #[test]
     fn ml_dsa_certificates_select_the_matching_key_algorithm() {
+        let algorithms = std::process::Command::new("openssl")
+            .args(["list", "-signature-algorithms"])
+            .output()
+            .unwrap();
+        if !String::from_utf8_lossy(&algorithms.stdout).contains("ML-DSA-65") {
+            eprintln!("SKIP: ML-DSA requires OpenSSL 3.5+");
+            return;
+        }
         for (level, _, name) in ML_DSA {
             let output = std::process::Command::new("openssl")
                 .args(["req", "-x509", "-newkey", name, "-noenc", "-days", "1"])

@@ -86,6 +86,9 @@ async fn openssl_client(
 
 #[tokio::test]
 async fn pqc_only_negotiates_the_hybrid_group_with_ml_dsa_on_both_sides() {
+    if !pqc::available() {
+        return;
+    }
     let pki = Pki::new();
     let (addr, server) = serve(&config(&pki, true)).await;
 
@@ -134,6 +137,9 @@ async fn pqc_only_negotiates_the_hybrid_group_with_ml_dsa_on_both_sides() {
 
 #[tokio::test]
 async fn pqc_only_refuses_classical_key_exchange_and_tls_1_2() {
+    if !pqc::available() {
+        return;
+    }
     let pki = Pki::new();
     let config = config(&pki, true);
 
@@ -162,6 +168,9 @@ async fn pqc_only_refuses_classical_key_exchange_and_tls_1_2() {
 /// The switch is opt-in: without it the listener offers what it always did.
 #[tokio::test]
 async fn the_default_listener_has_no_post_quantum_group_and_keeps_tls_1_2() {
+    if !pqc::available() {
+        return;
+    }
     let pki = Pki::new();
     // A classical server key, which the default provider can load.
     pqc::openssl(
@@ -182,7 +191,7 @@ async fn the_default_listener_has_no_post_quantum_group_and_keeps_tls_1_2() {
             "/CN=server.example.test",
         ],
     );
-    pki.issue("server", "serverAuth", &["-in", "server.csr"]);
+    pki.issue("server", "serverAuth", &["-req", "-in", "server.csr"]);
     let config = TlsConfig {
         client_auth: ClientAuthMode::None,
         ..config(&pki, false)

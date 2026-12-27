@@ -5,49 +5,11 @@
 #[path = "common/pqc.rs"]
 mod pqc;
 
-use std::io::{Read, Write};
 use std::net::SocketAddr;
 
 use kipuka_dogtag::{DogtagClient, DogtagConfig, DogtagTls, KraClient};
-use openssl::ssl::{SslAcceptor, SslFiletype, SslMethod, SslVerifyMode, SslVersion};
-use pqc::Pki;
+use pqc::{Pki, serve};
 use rustls::pki_types::{PrivateKeyDer, pem::PemObject};
-
-/// Answer every request with 200; `groups` is all the server will negotiate.
-fn serve(pki: &Pki, groups: &str) -> SocketAddr {
-    let mut acceptor = SslAcceptor::mozilla_modern_v5(SslMethod::tls_server()).unwrap();
-    acceptor
-        .set_min_proto_version(Some(SslVersion::TLS1_3))
-        .unwrap();
-    acceptor.set_groups_list(groups).unwrap();
-    acceptor
-        .set_certificate_chain_file(pki.path("server.pem"))
-        .unwrap();
-    acceptor
-        .set_private_key_file(pki.path("server.key"), SslFiletype::PEM)
-        .unwrap();
-    acceptor.set_ca_file(pki.path("ca.pem")).unwrap();
-    acceptor.set_verify(SslVerifyMode::PEER | SslVerifyMode::FAIL_IF_NO_PEER_CERT);
-    let acceptor = acceptor.build();
-
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    std::thread::spawn(move || {
-        for socket in listener.incoming() {
-            let Ok(mut tls) = acceptor.accept(socket.unwrap()) else {
-                continue;
-            };
-            let mut request = [0u8; 4096];
-            if tls.read(&mut request).is_ok_and(|read| read > 0) {
-                let _ = tls.write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
-                );
-                let _ = tls.shutdown();
-            }
-        }
-    });
-    addr
-}
 
 fn config(pki: &Pki, addr: SocketAddr, agent_key: &str) -> DogtagConfig {
     let mut config: DogtagConfig = toml::from_str(&format!(
@@ -74,6 +36,9 @@ const PQC: DogtagTls = DogtagTls {
 
 #[tokio::test]
 async fn pqc_only_client_authenticates_with_an_ml_dsa_agent_key_file() {
+    if !pqc::available() {
+        return;
+    }
     let pki = Pki::new();
     let addr = serve(&pki, "X25519MLKEM768");
     let config = config(&pki, addr, &pki.file("client.key"));
@@ -87,6 +52,9 @@ async fn pqc_only_client_authenticates_with_an_ml_dsa_agent_key_file() {
 /// software signer stands in for the token.
 #[tokio::test]
 async fn an_agent_signer_replaces_the_key_file() {
+    if !pqc::available() {
+        return;
+    }
     let pki = Pki::new();
     let addr = serve(&pki, "X25519MLKEM768");
     let config = config(&pki, addr, "pkcs11:object=dogtag-agent;type=private");
@@ -102,6 +70,9 @@ async fn an_agent_signer_replaces_the_key_file() {
 
 #[tokio::test]
 async fn pqc_only_client_refuses_a_classical_only_server() {
+    if !pqc::available() {
+        return;
+    }
     let pki = Pki::new();
     let addr = serve(&pki, "X25519");
     let config = config(&pki, addr, &pki.file("client.key"));
@@ -112,6 +83,9 @@ async fn pqc_only_client_refuses_a_classical_only_server() {
 
 #[test]
 fn unsafe_or_unusable_settings_are_refused_instead_of_falling_back() {
+    if !pqc::available() {
+        return;
+    }
     let pki = Pki::new();
     let addr = "127.0.0.1:1".parse().unwrap();
     let base = config(&pki, addr, &pki.file("client.key"));

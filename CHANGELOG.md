@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `[tls] pqc_only`: post-quantum-only mode for the EST and admin listeners and
+  the Dogtag client (TLS 1.3, `X25519MLKEM768`, ML-DSA certificates, OpenSSL
+  3.5 or later, no fallback). Off by default.
+- ML-DSA-44/65/87 TLS server keys on a PKCS#11 token.
+- `[dogtag] agent_key_file` accepts a `pkcs11:` URI. These Dogtag connections
+  use rustls and trust only `ca_cert_file`.
+
 ## [0.3.0] - 2026-12-16
 
 ### Changed

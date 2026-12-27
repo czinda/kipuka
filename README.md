@@ -190,6 +190,25 @@ key_file = "/etc/kipuka/ca.key"
 Migrations run at startup when `database.run_migrations = true`; there is no
 `migrate` subcommand. The database directory must already exist and be writable.
 
+### Post-quantum-only TLS
+
+`[tls] pqc_only = true` (default `false`) limits the EST and admin listeners and
+the Dogtag client to TLS 1.3 with the hybrid `X25519MLKEM768` key exchange,
+using OpenSSL 3.5 or later in place of `ring`. ML-DSA certificates are accepted
+from either side. `min_protocol` is raised to 1.3; `max_protocol = "1.2"`, a
+disabled listener, a plain-HTTP Dogtag URL and `accept_invalid_certs` are
+configuration errors. If OpenSSL or the system crypto policy does not offer the
+group, startup fails.
+
+`[tls] key_file` and `[dogtag] agent_key_file` may be `pkcs11:` URIs naming
+ML-DSA, ECDSA or RSA keys on the `[hsm]` token. The private key stays in the
+token; the certificate comes from `cert_file` or `agent_cert_file`.
+
+The switch restricts key exchange and protocol version, not certificate
+algorithms: classical certificates that chain to a trusted CA are still
+accepted. It does not cover the other outbound HTTPS clients (HA health probes,
+OCSP, CRL retrieval).
+
 
 ## Standards references and implementation scope
 

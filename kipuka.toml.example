@@ -10,6 +10,31 @@ max_body_size = 1048576
 cert_file = "/etc/kipuka/tls/server.pem"
 key_file = "/etc/kipuka/tls/server.key"
 ca_file = "/etc/kipuka/tls/client-ca-bundle.pem"
+# Post-quantum-only TLS (default false). Needs OpenSSL 3.5 or later; startup
+# fails if X25519MLKEM768 is unavailable, with no fallback. The EST and admin
+# listeners and the Dogtag client offer TLS 1.3 with X25519MLKEM768 only.
+# min_protocol is raised to "1.3"; max_protocol = "1.2" is rejected.
+# pqc_only = true
+#
+# A key on the [hsm] token is named by a PKCS#11 URI, e.g. an ML-DSA-65 key
+# whose certificate is in cert_file:
+# key_file = "pkcs11:token=kipuka;object=tls-server;type=private"
+
+# [hsm]
+# provider = "kryoptic"
+# library_path = "/usr/lib64/pkcs11/libkryoptic_pkcs11.so"
+# token_label = "kipuka"
+# pin = "env:KIPUKA_HSM_PIN"
+
+# [dogtag]
+# ca_url = "https://ca.example.com:8443"
+# agent_cert_file = "/etc/kipuka/dogtag/agent.pem"
+# A PEM file, or a key on the same token as above:
+# agent_key_file = "pkcs11:token=kipuka;object=dogtag-agent;type=private"
+# ca_cert_file = "/etc/kipuka/dogtag/ca.pem"
+# profile_id = "caServerCert"
+# With pqc_only or a pkcs11: agent key, only ca_cert_file is trusted (not the
+# system roots), and accept_invalid_certs is refused.
 
 [database]
 # Create /var/lib/kipuka with ownership allowing the server to write.
