@@ -46,7 +46,8 @@ pub struct ServerKeygenResult {
 
 /// Enrollment request body sent to Dogtag CA.
 ///
-/// Maps to the JSON payload for `POST /ca/rest/certrequests`.
+/// Maps to the JSON payload for `POST /ca/v2/certrequests` (v1:
+/// `/ca/rest/certrequests`; the body is the same).
 #[derive(Serialize)]
 struct EnrollmentRequest {
     #[serde(rename = "ProfileID")]
@@ -79,10 +80,14 @@ struct EnrollmentResponse {
     entries: Vec<EnrollmentEntry>,
 }
 
+/// Dogtag writes the request ID as both `requestID` and `requestId`, so these
+/// are two fields: a serde alias would reject the pair as a duplicate.
 #[derive(Deserialize)]
 struct EnrollmentEntry {
-    #[serde(rename = "requestId")]
+    #[serde(rename = "requestID")]
     request_id: Option<String>,
+    #[serde(rename = "requestId")]
+    request_id_from_url: Option<String>,
     #[serde(rename = "requestStatus")]
     request_status: Option<String>,
     #[serde(default, rename = "certId")]
@@ -99,8 +104,8 @@ struct CertDataResponse {
 impl DogtagClient {
     /// Enroll a certificate using a PKCS#10 CSR and enrollment profile.
     ///
-    /// Sends `POST /ca/rest/certrequests` with the CSR embedded in the
-    /// specified enrollment profile. The profile controls certificate
+    /// Sends `POST /ca/v2/certrequests` (v1: `/ca/rest/certrequests`) with
+    /// the CSR embedded in the specified enrollment profile. The profile controls certificate
     /// extensions, key usage, validity period, and approval workflow.
     ///
     /// # Arguments
@@ -137,23 +142,7 @@ impl DogtagClient {
 
         // Login to establish a session — SessionAuthentication profiles
         // (e.g. acmeServerCert) require a valid JSESSIONID cookie.
-        let login_resp = self
-            .post_json("/ca/rest/account/login", &serde_json::json!({}))
-            .await;
-        match &login_resp {
-            Ok(r) if r.status().is_success() => {
-                tracing::info!("Dogtag session login succeeded");
-            }
-            Ok(r) => {
-                tracing::warn!(
-                    status = r.status().as_u16(),
-                    "Dogtag session login returned non-200 (continuing)"
-                );
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, "Dogtag session login failed (continuing without session)");
-            }
-        }
+        self.ca_login().await?;
 
         let request = EnrollmentRequest {
             profile_id: profile_id.to_owned(),
@@ -192,7 +181,8 @@ impl DogtagClient {
             ],
         };
 
-        let resp = self.post_json("/ca/rest/certrequests", &request).await?;
+        let path = self.ca_path("certrequests").await?;
+        let resp = self.post_json(&path, &request).await?;
         let enrollment: EnrollmentResponse = Self::json_response(resp).await?;
 
         let entry = enrollment
@@ -203,6 +193,7 @@ impl DogtagClient {
 
         let request_id = entry
             .request_id
+            .or(entry.request_id_from_url)
             .ok_or_else(|| DogtagError::ParseError("Missing request_id in response".into()))?;
 
         let status = match entry.request_status.as_deref() {
@@ -232,7 +223,10 @@ impl DogtagClient {
 
             // Step 1: GET the review form (must include Accept: application/json
             // or Dogtag returns XML which fails JSON parsing)
-            let review_url = format!("/ca/rest/agent/certrequests/{request_id}");
+            let review_url = self
+                .ca_path(&format!("agent/certrequests/{request_id}"))
+                .await?;
+            let approve_url = format!("{review_url}/approve");
             let review_resp = self.get(&review_url).await;
 
             let approve_resp = match review_resp {
@@ -245,11 +239,7 @@ impl DogtagClient {
                             body_preview = %crate::truncate_str(&body, 200),
                             "GET review form failed"
                         );
-                        self.post_json(
-                            &format!("/ca/rest/agent/certrequests/{request_id}/approve"),
-                            &serde_json::json!({}),
-                        )
-                        .await
+                        self.post_json(&approve_url, &serde_json::json!({})).await
                     } else {
                         let review_body: serde_json::Value = match Self::json_response(resp).await {
                             Ok(body) => {
@@ -261,20 +251,12 @@ impl DogtagClient {
                                 serde_json::json!({})
                             }
                         };
-                        self.post_json(
-                            &format!("/ca/rest/agent/certrequests/{request_id}/approve"),
-                            &review_body,
-                        )
-                        .await
+                        self.post_json(&approve_url, &review_body).await
                     }
                 }
                 Err(e) => {
                     tracing::error!(error = %e, "failed to GET review form");
-                    self.post_json(
-                        &format!("/ca/rest/agent/certrequests/{request_id}/approve"),
-                        &serde_json::json!({}),
-                    )
-                    .await
+                    self.post_json(&approve_url, &serde_json::json!({})).await
                 }
             };
 
@@ -290,23 +272,13 @@ impl DogtagClient {
                         );
                         (EnrollStatus::Pending, None)
                     } else {
-                        // Approve may return JSON (CertReviewResponse) or HTML.
-                        // If JSON parsing fails, fall back to polling the request.
-                        let approved: serde_json::Value = match serde_json::from_slice(
-                            &crate::bounded_bytes(resp).await?,
-                        ) {
-                            Ok(v) => v,
-                            Err(e) => {
-                                tracing::warn!(error = %e, "approve response not JSON, polling request status");
-                                let poll = self.get_enrollment_status(&request_id).await?;
-                                let status = poll.status;
-                                let cert = poll.certificate_der;
-                                return Ok(EnrollResult {
-                                    request_id: request_id.to_owned(),
-                                    status,
-                                    certificate_der: cert,
-                                });
-                            }
+                        // v2 answers 204 with no body; others may return JSON
+                        // (CertReviewResponse) or HTML. Without JSON, poll the
+                        // request.
+                        let body = crate::bounded_bytes(resp).await?;
+                        let Ok(approved) = serde_json::from_slice::<serde_json::Value>(&body)
+                        else {
+                            return self.get_enrollment_status(&request_id).await;
                         };
                         let status_str = approved
                             .get("requestStatus")
@@ -395,17 +367,7 @@ impl DogtagClient {
             subject_cn, key_type, key_size, "Server-side key generation via SSKG profile"
         );
 
-        // Login for session — try v2 GET first, fall back to v1 POST
-        match self.get("/ca/v2/account/login").await {
-            Ok(r) if r.status().is_success() => {
-                tracing::info!("CA session login succeeded (v2 GET)");
-            }
-            _ => {
-                let _ = self
-                    .post_json("/ca/rest/account/login", &serde_json::json!({}))
-                    .await;
-            }
-        }
+        self.ca_login().await?;
 
         let request = EnrollmentRequest {
             profile_id: profile_id.to_owned(),
@@ -461,7 +423,8 @@ impl DogtagClient {
             ],
         };
 
-        let resp = self.post_json("/ca/rest/certrequests", &request).await?;
+        let path = self.ca_path("certrequests").await?;
+        let resp = self.post_json(&path, &request).await?;
         let resp_body: serde_json::Value = Self::json_response(resp).await?;
 
         // The server-keygen response includes the PKCS#12 in the output
@@ -590,16 +553,15 @@ impl DogtagClient {
 
     /// Poll the status of an enrollment request.
     ///
-    /// Sends `GET /ca/rest/certrequests/{request_id}` to check whether
-    /// a pending enrollment has been approved or rejected. Used for
+    /// Sends `GET /ca/v2/certrequests/{request_id}` (v1: `/ca/rest/...`) to
+    /// check whether a pending enrollment has been approved or rejected. Used for
     /// EST Disconnected mode (RFC 7030 S4.4.2) where the CA requires
     /// out-of-band approval before issuing the certificate.
     pub async fn get_enrollment_status(&self, request_id: &str) -> DogtagResult<EnrollResult> {
         debug!(request_id, "Checking enrollment status");
 
-        let resp = self
-            .get(&format!("/ca/rest/certrequests/{request_id}"))
-            .await?;
+        let path = self.ca_path(&format!("certrequests/{request_id}")).await?;
+        let resp = self.get(&path).await?;
         let entry: EnrollmentEntry = Self::json_response(resp).await?;
 
         let status = match entry.request_status.as_deref() {
@@ -633,7 +595,8 @@ impl DogtagClient {
 
     /// Fetch DER-encoded certificate by serial/cert ID.
     async fn fetch_cert_der(&self, cert_id: &str) -> DogtagResult<Vec<u8>> {
-        let resp = self.get(&format!("/ca/rest/certs/{cert_id}")).await?;
+        let path = self.ca_path(&format!("certs/{cert_id}")).await?;
+        let resp = self.get(&path).await?;
         let status = resp.status();
         let body = crate::bounded_text(resp).await?;
 

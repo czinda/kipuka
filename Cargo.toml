@@ -190,4 +190,5 @@ gssapi = ["dep:libgssapi"]
 [dev-dependencies]
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "charset", "http2", "system-proxy", "json"] }  # json feature only for tests; version and default-features must track the main reqwest dep
 tempfile = "3"
+cryptoki.workspace = true  # token tests read generated public keys
 kipuka-coap.workspace = true  # direct handler tests (FDP_ACF.1 enforcement over CoAP)

@@ -45,15 +45,6 @@ struct Cli {
 
 #[tokio::main]
 async fn main() {
-    // ── Crypto provider (required by rustls before any TLS operations) ──────
-    // Deprecated in rustls 0.23.48 for lacking post-quantum algorithms; the
-    // migration to `rustls-native-ossl`'s provider is tracked with PQC issuance
-    // (#17) because it changes the suites and key exchange groups on the wire.
-    #[allow(deprecated)]
-    rustls::crypto::ring::default_provider()
-        .install_default()
-        .expect("failed to install rustls crypto provider");
-
     // ── sqlx driver registration (required for AnyPool) ─────────────────────
     sqlx::any::install_default_drivers();
 
@@ -70,6 +61,25 @@ async fn main() {
     }
 }
 
+/// Install the process-wide rustls provider.
+///
+/// `tls.pqc_only` installs the OpenSSL-backed post-quantum provider and fails
+/// if it is unavailable; there is no fallback. Otherwise the provider stays
+/// `ring`, which rustls 0.23.48 deprecates for lacking post-quantum
+/// algorithms; changing the default would change the suites and key exchange
+/// groups on the wire (#17).
+fn install_crypto_provider(pqc_only: bool) -> Result<(), String> {
+    #[allow(deprecated)]
+    let provider = if pqc_only {
+        Arc::unwrap_or_clone(kipuka_util::pqc::provider().map_err(|e| e.to_string())?)
+    } else {
+        rustls::crypto::ring::default_provider()
+    };
+    provider
+        .install_default()
+        .map_err(|_| "failed to install rustls crypto provider".to_string())
+}
+
 async fn run() -> Result<(), String> {
     let cli = Cli::parse();
 
@@ -81,6 +91,9 @@ async fn run() -> Result<(), String> {
         tracing::info!("configuration is valid");
         return Ok(());
     }
+
+    // ── Crypto provider (required by rustls before any TLS operations) ──────
+    install_crypto_provider(config.tls.pqc_only)?;
 
     // ── Resolve secrets ────────────────────────────────────────────────────
     tracing::info!("resolving secrets");
@@ -247,10 +260,12 @@ async fn run() -> Result<(), String> {
             profile_id = %dogtag_cfg.profile_id,
             "initializing Dogtag PKI client pool"
         );
-        let pool = kipuka_dogtag::DogtagPool::new(
+        let tls = kipuka::ca::dogtag_tls(&config, hsm.as_ref()).map_err(|e| e.to_string())?;
+        let pool = kipuka_dogtag::DogtagPool::with_tls(
             std::slice::from_ref(dogtag_cfg),
             3,  // failure_threshold: mark unhealthy after 3 consecutive failures
             60, // cooldown_secs: wait 60s before re-checking unhealthy backends
+            tls,
         )
         .map_err(|e| format!("Dogtag pool init failed: {e}"))?;
         Some(Arc::new(pool))

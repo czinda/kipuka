@@ -31,7 +31,7 @@ pub struct DogtagConfig {
     /// Base URL of the Dogtag CA subsystem.
     ///
     /// Typically `https://<hostname>:8443` for the secure admin/agent port.
-    /// The REST API endpoints are relative to this URL (e.g., `/ca/rest/certs`).
+    /// The REST API endpoints are relative to this URL (e.g., `/ca/v2/certs`).
     pub ca_url: Url,
 
     /// Base URL of the Dogtag KRA subsystem (optional).

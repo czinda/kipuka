@@ -4,6 +4,7 @@
 //! integrating with kipuka's HA subsystem (`src/ha/`) for failover and
 //! load balancing.
 
+use crate::tls::DogtagTls;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -44,7 +45,8 @@ struct PoolEntry {
 ///
 /// # Health Checking
 ///
-/// The pool periodically probes each backend via `GET /ca/rest/info`.
+/// The pool periodically probes each backend via `GET /pki/v2/info`, or
+/// `GET /ca/rest/info` on older servers.
 /// Backends that fail consecutive health checks are marked unhealthy
 /// and excluded from request routing until they recover.
 ///
@@ -53,6 +55,7 @@ struct PoolEntry {
 /// `DogtagPool` is `Send + Sync` and designed to be shared via
 /// `Arc<DogtagPool>` across the async runtime.
 pub struct DogtagPool {
+    tls: DogtagTls,
     entries: parking_lot::RwLock<Vec<PoolEntry>>,
     /// Circuit breaker threshold: mark unhealthy after this many failures.
     failure_threshold: u32,
@@ -70,6 +73,22 @@ impl DogtagPool {
         failure_threshold: u32,
         cooldown_secs: u64,
     ) -> DogtagResult<Self> {
+        Self::with_tls(
+            configs,
+            failure_threshold,
+            cooldown_secs,
+            DogtagTls::default(),
+        )
+    }
+
+    /// Like [`new`](Self::new), with post-quantum-only TLS or a token-held
+    /// agent key for every backend.
+    pub fn with_tls(
+        configs: &[DogtagConfig],
+        failure_threshold: u32,
+        cooldown_secs: u64,
+        tls: DogtagTls,
+    ) -> DogtagResult<Self> {
         if configs.is_empty() {
             return Err(DogtagError::ConfigError(
                 "At least one CA backend is required".into(),
@@ -78,7 +97,7 @@ impl DogtagPool {
 
         let mut entries = Vec::with_capacity(configs.len());
         for config in configs {
-            let client = Arc::new(DogtagClient::new(config)?);
+            let client = Arc::new(DogtagClient::with_tls(config, &tls)?);
             info!(url = client.base_url(), "Added Dogtag CA backend to pool");
             entries.push(PoolEntry {
                 client,
@@ -89,10 +108,16 @@ impl DogtagPool {
         }
 
         Ok(Self {
+            tls,
             entries: parking_lot::RwLock::new(entries),
             failure_threshold,
             cooldown: Duration::from_secs(cooldown_secs),
         })
+    }
+
+    /// The TLS settings the pool's clients use, for building other clients.
+    pub fn tls(&self) -> &DogtagTls {
+        &self.tls
     }
 
     /// Get a healthy client from the pool.
@@ -111,8 +136,8 @@ impl DogtagPool {
 
     /// Run a single health check pass across all backends.
     ///
-    /// Probes each backend via `GET /ca/rest/info` and updates health
-    /// state. Unhealthy backends in cooldown are skipped.
+    /// Probes each backend (see [`DogtagClient::health_check`]) and updates
+    /// health state. Unhealthy backends in cooldown are skipped.
     pub async fn health_check_all(&self) {
         // Snapshot the client list to avoid holding the lock during I/O.
         let clients: Vec<(usize, Arc<DogtagClient>, bool)> = {

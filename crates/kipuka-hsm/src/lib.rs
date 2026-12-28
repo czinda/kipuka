@@ -334,6 +334,15 @@ impl HsmContext {
                 "signing key label must match exactly one object".into(),
             ));
         }
+        // TLS 1.3 signs the transcript directly with ML-DSA (FIPS 204 "pure",
+        // empty context string). `Preferred` with no context sends a NULL
+        // mechanism parameter, which PKCS#11 3.2 defines as exactly that; the
+        // token may hedge.
+        if matches!(scheme, S::ML_DSA_44 | S::ML_DSA_65 | S::ML_DSA_87) {
+            use cryptoki::mechanism::dsa::{HedgeType, SignAdditionalContext};
+            let context = SignAdditionalContext::new(HedgeType::Preferred, None);
+            return Ok(session.sign(&Mechanism::MlDsa(context), objects[0], data)?);
+        }
         let (md, hash, mgf, len) = match scheme {
             S::RSA_PSS_SHA256 | S::RSA_PKCS1_SHA256 | S::ECDSA_NISTP256_SHA256 => (
                 openssl::hash::MessageDigest::sha256(),

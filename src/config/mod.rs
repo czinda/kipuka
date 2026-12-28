@@ -303,6 +303,15 @@ impl Config {
                     "dogtag.ca_url uses HTTP — agent credentials sent in cleartext"
                 );
             }
+            if self.tls.pqc_only {
+                let urls = std::iter::once(&dogtag.ca_url).chain(dogtag.kra_url.as_ref());
+                if urls.into_iter().any(|url| url.scheme() != "https") {
+                    return Err("tls.pqc_only requires https Dogtag URLs".into());
+                }
+                if dogtag.accept_invalid_certs {
+                    return Err("tls.pqc_only cannot be used with accept_invalid_certs".into());
+                }
+            }
             if dogtag.agent_cert_file.is_empty() {
                 return Err("dogtag.agent_cert_file must not be empty".into());
             }

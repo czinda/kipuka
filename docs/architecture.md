@@ -483,6 +483,12 @@ Health check (periodic):
 kipuka-dogtag provides an alternative CA backend using Red Hat Certificate
 System (Dogtag PKI) instead of local signing.
 
+The CA is called through REST API v2 (`/ca/v2`, PKI 11.6 and later; the only
+one in PKI 11.10). A CA that answers 404 to `GET /ca/v2/info` is called through
+`/ca/rest` instead. Each client asks once, so restart kipuka after upgrading a
+CA in place. Server-side key generation approval and Full CMC use the CA's
+non-REST servlets. The KRA client is separate.
+
 ```
                 kipuka-dogtag
                /      |       \

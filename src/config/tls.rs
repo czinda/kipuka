@@ -94,6 +94,16 @@ pub struct TlsConfig {
     #[serde(default = "default_max_protocol")]
     pub max_protocol: String,
 
+    /// Post-quantum-only TLS.  Default: `false`.
+    ///
+    /// When `true`, the EST and admin listeners and the Dogtag client use
+    /// OpenSSL (3.5 or later) instead of `ring`, offer TLS 1.3 only with the
+    /// hybrid `X25519MLKEM768` key exchange, and accept ML-DSA certificates.
+    /// `min_protocol` is raised to 1.3; `max_protocol = "1.2"` is an error.
+    /// There is no fallback: if the group is unavailable, startup fails.
+    #[serde(default)]
+    pub pqc_only: bool,
+
     /// Allowed cipher suites (IANA names).
     ///
     /// When empty, the server uses the rustls default selection which
@@ -225,6 +235,7 @@ impl Default for TlsConfig {
             ca_file: String::new(),
             min_protocol: default_min_protocol(),
             max_protocol: default_max_protocol(),
+            pqc_only: false,
             ciphersuites: Vec::new(),
             ocsp_stapling: OcspStaplingConfig::default(),
         }
@@ -234,6 +245,17 @@ impl Default for TlsConfig {
 impl TlsConfig {
     /// Validate TLS configuration constraints.
     pub fn validate(&self) -> std::result::Result<(), String> {
+        if self.pqc_only {
+            if !self.enabled {
+                return Err("[tls].pqc_only requires [tls].enabled = true".into());
+            }
+            if self.max_protocol == "1.2" {
+                return Err(
+                    "[tls].pqc_only is TLS 1.3 only: max_protocol cannot be \"1.2\"".into(),
+                );
+            }
+        }
+
         if !self.enabled {
             return Ok(());
         }

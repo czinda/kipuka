@@ -9,6 +9,7 @@ description = "Shared utilities for TLS, authentication, and network listeners"
 [dependencies]
 tokio.workspace = true
 rustls.workspace = true
+rustls-native-ossl.workspace = true
 tokio-rustls.workspace = true
 synta-certificate.workspace = true
 tracing.workspace = true

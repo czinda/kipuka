@@ -8,6 +8,7 @@ use zeroize::Zeroizing;
 use reqwest::{Certificate, Client, Identity};
 
 use crate::config::DogtagConfig;
+use crate::tls::DogtagTls;
 use crate::{DogtagError, DogtagResult};
 
 pub struct KraClient {
@@ -88,6 +89,12 @@ struct ArchiveResponse {
 
 impl KraClient {
     pub fn new(config: &DogtagConfig) -> DogtagResult<Self> {
+        Self::with_tls(config, &DogtagTls::default())
+    }
+
+    /// Like [`new`](Self::new), with post-quantum-only TLS or a token-held
+    /// agent key.
+    pub fn with_tls(config: &DogtagConfig, tls: &DogtagTls) -> DogtagResult<Self> {
         let kra_url = config.kra_url.as_ref().ok_or_else(|| {
             DogtagError::ConfigError("kra_url is required for KRA operations".into())
         })?;
@@ -107,22 +114,33 @@ impl KraClient {
         }
 
         let use_mtls = !is_http && !config.skip_mtls;
-        if use_mtls {
-            let cert_pem = std::fs::read(&config.agent_cert_file)?;
-            let key_pem = std::fs::read(&config.agent_key_file)?;
-            let identity = Identity::from_pkcs8_pem(&cert_pem, &key_pem).map_err(|e| {
-                DogtagError::TlsError(format!("Failed to load agent identity: {e}"))
-            })?;
-            builder = builder.identity(identity);
+        if let Some(client) = tls.client_config(config, kra_url)? {
+            builder = builder.tls_backend_preconfigured(client);
             tracing::info!(
-                "KRA client: HTTPS with mTLS agent cert (cert-only auth, no basic auth)"
+                pqc_only = tls.pqc_only,
+                token_agent_key = tls.agent_key.is_some(),
+                mtls = use_mtls,
+                "KRA client: HTTPS with rustls"
             );
-        }
+        } else {
+            if use_mtls {
+                let cert_pem = std::fs::read(&config.agent_cert_file)?;
+                let key_pem = std::fs::read(&config.agent_key_file)?;
+                let identity = Identity::from_pkcs8_pem(&cert_pem, &key_pem).map_err(|e| {
+                    DogtagError::TlsError(format!("Failed to load agent identity: {e}"))
+                })?;
+                builder = builder.identity(identity);
+                tracing::info!(
+                    "KRA client: HTTPS with mTLS agent cert (cert-only auth, no basic auth)"
+                );
+            }
 
-        let ca_pem = std::fs::read(&config.ca_cert_file)?;
-        let ca_cert = Certificate::from_pem(&ca_pem)
-            .map_err(|e| DogtagError::TlsError(format!("Failed to load CA certificate: {e}")))?;
-        builder = builder.add_root_certificate(ca_cert);
+            let ca_pem = std::fs::read(&config.ca_cert_file)?;
+            let ca_cert = Certificate::from_pem(&ca_pem).map_err(|e| {
+                DogtagError::TlsError(format!("Failed to load CA certificate: {e}"))
+            })?;
+            builder = builder.add_root_certificate(ca_cert);
+        }
 
         let http = builder
             .build()
