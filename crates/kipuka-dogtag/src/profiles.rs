@@ -1,10 +1,12 @@
 //! Enrollment profile operations via Dogtag CA REST API.
 //!
 //! Provides profile enumeration and constraint extraction from
-//! `/ca/rest/profiles`. Profile constraints are used by kipuka's
+//! `/ca/v2/profiles` (v1: `/ca/rest/profiles`). Profile constraints are used by kipuka's
 //! `/csrattrs` endpoint to derive CSR attribute hints per RFC 7030 S4.5.
 
-use serde::Deserialize;
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Deserializer};
 use tracing::debug;
 
 use crate::DogtagResult;
@@ -15,18 +17,19 @@ use crate::client::DogtagClient;
 #[serde(rename_all = "PascalCase")]
 pub struct ProfileInfo {
     /// Profile identifier (e.g., "caServerCert").
+    #[serde(alias = "profileId")]
     pub profile_id: String,
     /// Human-readable profile name.
-    #[serde(default)]
+    #[serde(default, alias = "profileName")]
     pub name: Option<String>,
     /// Profile description.
-    #[serde(default)]
+    #[serde(default, alias = "profileDescription")]
     pub description: Option<String>,
     /// Whether the profile is enabled.
-    #[serde(default)]
+    #[serde(default, alias = "profileEnable")]
     pub enabled: Option<bool>,
     /// Whether the profile is visible to end entities.
-    #[serde(default)]
+    #[serde(default, alias = "profileVisible")]
     pub visible: Option<bool>,
 }
 
@@ -35,18 +38,19 @@ pub struct ProfileInfo {
 #[serde(rename_all = "PascalCase")]
 pub struct ProfileDetail {
     /// Profile identifier.
+    #[serde(alias = "id")]
     pub profile_id: String,
     /// Human-readable name.
-    #[serde(default)]
+    #[serde(default, alias = "name")]
     pub name: Option<String>,
     /// Profile description.
-    #[serde(default)]
+    #[serde(default, alias = "description")]
     pub description: Option<String>,
     /// Whether the profile is enabled.
-    #[serde(default)]
+    #[serde(default, alias = "enabled")]
     pub enabled: Option<bool>,
     /// Policy set constraints defining the certificate structure.
-    #[serde(default)]
+    #[serde(default, alias = "policySets", deserialize_with = "policy_sets")]
     pub policy_sets: Vec<PolicySet>,
 }
 
@@ -58,7 +62,7 @@ pub struct PolicySet {
     #[serde(default)]
     pub id: Option<String>,
     /// Individual policies in this set.
-    #[serde(default)]
+    #[serde(default, alias = "policies")]
     pub policies: Vec<Policy>,
 }
 
@@ -67,13 +71,13 @@ pub struct PolicySet {
 #[serde(rename_all = "PascalCase")]
 pub struct Policy {
     /// Policy identifier.
-    #[serde(default)]
+    #[serde(default, alias = "id")]
     pub id: Option<String>,
     /// Constraint definition.
-    #[serde(default)]
+    #[serde(default, alias = "constraint")]
     pub constraint: Option<Constraint>,
     /// Default values.
-    #[serde(default)]
+    #[serde(default, alias = "def", deserialize_with = "one_or_many")]
     pub defaults: Vec<PolicyDefault>,
 }
 
@@ -82,10 +86,10 @@ pub struct Policy {
 #[serde(rename_all = "PascalCase")]
 pub struct Constraint {
     /// Constraint class (e.g., "keyConstraintImpl").
-    #[serde(default)]
+    #[serde(default, alias = "classId")]
     pub class_id: Option<String>,
     /// Constraint parameters.
-    #[serde(default)]
+    #[serde(default, alias = "constraints")]
     pub params: Vec<ConstraintParam>,
 }
 
@@ -94,9 +98,10 @@ pub struct Constraint {
 #[serde(rename_all = "PascalCase")]
 pub struct ConstraintParam {
     /// Parameter name (e.g., "keyType", "keyParameters").
+    #[serde(alias = "name")]
     pub name: String,
     /// Parameter value.
-    #[serde(default)]
+    #[serde(default, alias = "value")]
     pub value: Option<String>,
 }
 
@@ -105,11 +110,45 @@ pub struct ConstraintParam {
 #[serde(rename_all = "PascalCase")]
 pub struct PolicyDefault {
     /// Default class (e.g., "keyUsageExtDefaultImpl").
-    #[serde(default)]
+    #[serde(default, alias = "classId")]
     pub class_id: Option<String>,
     /// Default parameters.
-    #[serde(default)]
+    #[serde(default, alias = "params")]
     pub params: Vec<ConstraintParam>,
+}
+
+/// Dogtag maps each set's name to its policies.
+fn policy_sets<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<PolicySet>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Sets {
+        ByName(BTreeMap<String, Vec<Policy>>),
+        List(Vec<PolicySet>),
+    }
+    Ok(match Sets::deserialize(deserializer)? {
+        Sets::ByName(sets) => sets
+            .into_iter()
+            .map(|(id, policies)| PolicySet {
+                id: Some(id),
+                policies,
+            })
+            .collect(),
+        Sets::List(sets) => sets,
+    })
+}
+
+/// Dogtag gives a policy one default, as `def`.
+fn one_or_many<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<PolicyDefault>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Defaults {
+        Many(Vec<PolicyDefault>),
+        One(Box<PolicyDefault>),
+    }
+    Ok(match Defaults::deserialize(deserializer)? {
+        Defaults::Many(defaults) => defaults,
+        Defaults::One(default) => vec![*default],
+    })
 }
 
 /// Extracted constraints from a profile, suitable for deriving CSR attributes.
@@ -134,30 +173,31 @@ pub struct ProfileConstraints {
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct ProfileListResponse {
-    #[serde(default)]
+    #[serde(default, alias = "entries")]
     entries: Vec<ProfileInfo>,
 }
 
 impl DogtagClient {
     /// List all enrollment profiles.
     ///
-    /// Sends `GET /ca/rest/profiles` and returns summary information
+    /// Sends `GET /ca/v2/profiles` (v1: `/ca/rest/profiles`) and returns summary information
     /// for each profile. Only enabled and visible profiles are typically
     /// relevant for EST enrollment.
     pub async fn list_profiles(&self) -> DogtagResult<Vec<ProfileInfo>> {
         debug!("Listing enrollment profiles");
-        let resp = self.get("/ca/rest/profiles").await?;
+        let resp = self.get(&self.ca_path("profiles").await?).await?;
         let list: ProfileListResponse = Self::json_response(resp).await?;
         Ok(list.entries)
     }
 
     /// Get detailed profile definition by ID.
     ///
-    /// Sends `GET /ca/rest/profiles/{id}` and returns the full profile
+    /// Sends `GET /ca/v2/profiles/{id}` (v1: `/ca/rest/...`) and returns the full profile
     /// definition including policy sets, constraints, and defaults.
     pub async fn get_profile(&self, id: &str) -> DogtagResult<ProfileDetail> {
         debug!(profile = id, "Fetching profile detail");
-        let resp = self.get(&format!("/ca/rest/profiles/{id}")).await?;
+        let path = self.ca_path(&format!("profiles/{id}")).await?;
+        let resp = self.get(&path).await?;
         Self::json_response(resp).await
     }
 

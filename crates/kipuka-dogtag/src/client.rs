@@ -7,12 +7,22 @@
 
 use std::time::Duration;
 
-use reqwest::{Certificate, Client, Identity};
+use reqwest::{Certificate, Client, Identity, StatusCode};
+use tokio::sync::OnceCell;
 use tracing::{debug, info, warn};
 
 use crate::config::DogtagConfig;
 use crate::tls::DogtagTls;
 use crate::{DogtagError, DogtagResult};
+
+/// The REST API generation a CA serves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CaApi {
+    /// `/ca/v2`, PKI 11.6 and later. The only one PKI 11.10 has.
+    V2,
+    /// `/ca/rest`, for older servers.
+    V1,
+}
 
 pub struct DogtagClient {
     http: Client,
@@ -20,6 +30,7 @@ pub struct DogtagClient {
     basic_auth: Option<(String, String)>,
     retry_max: u32,
     retry_delay: Duration,
+    ca_api: OnceCell<CaApi>,
 }
 
 impl DogtagClient {
@@ -106,6 +117,7 @@ impl DogtagClient {
             basic_auth,
             retry_max: config.retry_max,
             retry_delay: Duration::from_millis(config.retry_delay_ms),
+            ca_api: OnceCell::new(),
         })
     }
 
@@ -120,6 +132,66 @@ impl DogtagClient {
             }
         }
         Ok(false)
+    }
+
+    /// Which REST API the CA serves, asked once per client.
+    ///
+    /// Only a 404 from `GET /ca/v2/info` selects v1. Any other failure is
+    /// returned and nothing is remembered. A separate probe is needed because
+    /// a v2 server also answers 404 for an unknown certificate or request.
+    async fn ca_api(&self) -> DogtagResult<CaApi> {
+        self.ca_api
+            .get_or_try_init(|| async {
+                let url = format!("{}/ca/v2/info", self.base_url);
+                let resp = self.request_with_retry(|| self.do_get(&url)).await?;
+                let status = resp.status();
+                if status.is_success() {
+                    info!("Dogtag CA serves REST API v2");
+                    Ok(CaApi::V2)
+                } else if status == StatusCode::NOT_FOUND {
+                    info!("Dogtag CA has no REST API v2, using /ca/rest");
+                    Ok(CaApi::V1)
+                } else {
+                    Err(DogtagError::ApiError {
+                        status: status.as_u16(),
+                        body: crate::bounded_text(resp).await?,
+                    })
+                }
+            })
+            .await
+            .copied()
+    }
+
+    /// The path of a CA REST resource, such as `certs/0x1`.
+    pub(crate) async fn ca_path(&self, resource: &str) -> DogtagResult<String> {
+        Ok(match self.ca_api().await? {
+            CaApi::V2 => format!("/ca/v2/{resource}"),
+            CaApi::V1 => format!("/ca/rest/{resource}"),
+        })
+    }
+
+    /// Open a CA session. The review nonces that approval and revocation send
+    /// back are bound to it.
+    ///
+    /// A failed login is only logged: the request that follows reports what
+    /// the server refuses. Errors are those of finding the API version.
+    pub(crate) async fn ca_login(&self) -> DogtagResult<()> {
+        let login = match self.ca_api().await? {
+            CaApi::V2 => self.get("/ca/v2/account/login").await,
+            CaApi::V1 => {
+                self.post_json("/ca/rest/account/login", &serde_json::json!({}))
+                    .await
+            }
+        };
+        match login {
+            Ok(r) if r.status().is_success() => info!("Dogtag session login succeeded"),
+            Ok(r) => warn!(
+                status = r.status().as_u16(),
+                "Dogtag session login returned non-200 (continuing)"
+            ),
+            Err(e) => warn!(error = %e, "Dogtag session login failed (continuing without session)"),
+        }
+        Ok(())
     }
 
     pub(crate) async fn get(&self, path: &str) -> DogtagResult<reqwest::Response> {
@@ -305,6 +377,7 @@ mod review_regressions {
             basic_auth: None,
             retry_max: 3,
             retry_delay: Duration::from_millis(1),
+            ca_api: OnceCell::new(),
         };
         assert_eq!(
             client

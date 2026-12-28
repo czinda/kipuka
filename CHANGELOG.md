@@ -16,6 +16,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `[dogtag] agent_key_file` accepts a `pkcs11:` URI. These Dogtag connections
   use rustls and trust only `ca_cert_file`.
 
+### Fixed
+
+- Enrollment, approval, retrieval, revocation and profile lookup work against
+  Dogtag PKI 11.10, which serves only REST API v2 (`/ca/v2`) and answered 404
+  to the `/ca/rest` paths. Older CAs without v2 are still used through
+  `/ca/rest`. The choice is made once per client.
+- Revocation reviews the certificate for a nonce and sends the reason by name;
+  the numeric reason sent before is not a name Dogtag knows.
+- Certificate and profile listings and profile details are read in the shape
+  Dogtag sends; listings came back empty before.
+
 ## [0.3.0] - 2026-12-16
 
 ### Changed

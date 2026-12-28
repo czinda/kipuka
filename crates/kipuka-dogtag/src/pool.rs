@@ -45,7 +45,8 @@ struct PoolEntry {
 ///
 /// # Health Checking
 ///
-/// The pool periodically probes each backend via `GET /ca/rest/info`.
+/// The pool periodically probes each backend via `GET /pki/v2/info`, or
+/// `GET /ca/rest/info` on older servers.
 /// Backends that fail consecutive health checks are marked unhealthy
 /// and excluded from request routing until they recover.
 ///
@@ -135,8 +136,8 @@ impl DogtagPool {
 
     /// Run a single health check pass across all backends.
     ///
-    /// Probes each backend via `GET /ca/rest/info` and updates health
-    /// state. Unhealthy backends in cooldown are skipped.
+    /// Probes each backend (see [`DogtagClient::health_check`]) and updates
+    /// health state. Unhealthy backends in cooldown are skipped.
     pub async fn health_check_all(&self) {
         // Snapshot the client list to avoid holding the lock during I/O.
         let clients: Vec<(usize, Arc<DogtagClient>, bool)> = {

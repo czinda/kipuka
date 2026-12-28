@@ -10,11 +10,18 @@
 //! with an agent certificate. All operations are async and use `hyper` +
 //! `hyper-openssl` for HTTP transport with full PKCS#11 support.
 //!
+//! # CA REST API versions
+//!
+//! The client asks the CA once for `/ca/v2/info`. On success it uses `/ca/v2`
+//! (PKI 11.6 and later; PKI 11.10 has nothing else). On 404 it uses
+//! `/ca/rest`. No other failure changes the choice. Restart after upgrading a
+//! CA in place so the client asks again.
+//!
 //! # Supported Operations
 //!
-//! - **Enrollment**: PKCS#10 profile-based certificate issuance via `/ca/rest/certrequests`
-//! - **Certificate management**: Retrieval, listing, and revocation via `/ca/rest/certs`
-//! - **Profiles**: Profile enumeration and constraint extraction via `/ca/rest/profiles`
+//! - **Enrollment**: PKCS#10 profile-based certificate issuance via `certrequests`
+//! - **Certificate management**: Retrieval, listing, and revocation via `certs`
+//! - **Profiles**: Profile enumeration and constraint extraction via `profiles`
 //! - **Full CMC**: CMC request passthrough via `/ca/ee/ca/profileSubmitCMCFull`
 //! - **KRA**: Server-side key generation and archival via `/kra/rest/agent/keys`
 //! - **HA**: Multi-CA connection pooling with health-based routing
