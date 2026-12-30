@@ -59,31 +59,48 @@ enabled = true
     toml::from_str(toml_str).expect("failed to parse CoAP authz test config")
 }
 
-/// A labeled enroll whose CSR CN cannot match the (absent) authenticated
-/// identity is denied with 4.03 Forbidden — the policy is enforced over CoAP,
-/// not silently bypassed.
+/// A labeled enroll whose CSR CN differs from the authenticated DTLS identity
+/// is denied with 4.03 Forbidden by the label policy — the policy is enforced
+/// over CoAP, not silently bypassed.
+///
+/// The client is authenticated, so the denial can only come from the policy:
+/// an unauthenticated enroll is refused earlier, for any label, and would
+/// pass a test that looked at the code alone. The default label, which has no
+/// policy, is the control: the same request is not a policy denial there.
 #[tokio::test]
 async fn coap_simpleenroll_denied_by_label_policy() {
-    let server = TestServer::start_with_config(config_with_secure_label()).await;
+    let mut config = config_with_secure_label();
+    config.ocsp.enabled = false;
+    let server = TestServer::start_with_config(config).await;
+    // Authenticated as the test CA's own subject, which is not the CSR's CN.
+    let client_cert = kipuka_coap::dtls::ClientCertInfo::from_der(&server.ca.cert_der).unwrap();
+    let (csr, _key) = common::generate_test_csr("CN=device-a.example.com", "rsa:2048");
     let handler = CoapEstHandler::new(server.state.clone());
-
-    // No client certificate → empty identity; `require_cn_match` cannot be
-    // satisfied by any non-empty CSR Common Name.
-    let (csr_der, _key) = common::generate_test_csr("CN=device-a.example.com", "rsa:2048");
-
-    let err = handler
-        .handle(
+    let enroll = move |label| {
+        handler.handle(
             EstOperation::SimpleEnroll,
-            Some("secure"),
-            &csr_der,
-            None,
-            None,
+            label,
+            &csr,
+            Some(285),
+            Some(&client_cert),
         )
-        .expect_err("labeled policy must deny a mismatched CSR");
+    };
+    let (secure, default) =
+        tokio::task::spawn_blocking(move || (enroll(Some("secure")), enroll(None)))
+            .await
+            .unwrap();
 
     assert!(
-        matches!(err, kipuka_coap::CoapError::Forbidden(_)),
-        "expected 4.03 Forbidden from FDP_ACF.1 denial, got {err:?}"
+        matches!(
+            &secure,
+            Err(kipuka_coap::CoapError::Forbidden(reason))
+                if reason.contains("does not match authenticated identity")
+        ),
+        "expected 4.03 Forbidden from the FDP_ACF.1 identity binding, got {secure:?}"
+    );
+    assert!(
+        !format!("{default:?}").contains("not authorized"),
+        "the default label has no policy to deny with: {default:?}"
     );
 }
 
