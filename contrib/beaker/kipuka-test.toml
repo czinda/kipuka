@@ -88,9 +88,7 @@ session_ttl_secs = 3600
 
 [audit]
 enabled = true
-log_path = "/var/log/kipuka/audit.log"
 log_to_db = true
-rotation_policy = "daily"
 overflow_policy = "halt"
 alarm_threshold = 10
 alarm_action = "syslog"

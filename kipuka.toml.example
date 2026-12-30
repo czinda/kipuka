@@ -57,7 +57,7 @@ overflow_policy = "halt"
 max_rows = 1000000
 alarm_threshold = 10
 alarm_action = "syslog"
-# Signed records and custom file rotation are unsupported and rejected.
+# There is no audit file: records go to the database and the process log.
 # Forward server logs and provide the system syslog socket for security alarms.
 
 # Optional custom EST renewal (not ACME STAR / RFC 8739).
@@ -77,3 +77,11 @@ alarm_action = "syslog"
 # name = "devices"
 # ca_pool = ["main", "secondary"] # requires a second [[ca]] entry
 # auth_methods = ["otp", "mtls"]
+
+# Optional CMP (RFC 9810). Without a name restriction, any trusted signer or
+# MAC secret holder can request a certificate for any name.
+# [cmp]
+# enabled = true
+# allow_mac_protection = false
+# require_cn_match = true # CN must equal the signer certificate's first SAN
+# permitted_dns_names = ["*.devices.example.com"]

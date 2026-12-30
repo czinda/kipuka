@@ -17,6 +17,7 @@ use serde::Deserialize;
 /// allow_rr = false
 /// allow_mac_protection = true
 /// mac_algorithm = "hmac-sha256"
+/// permitted_dns_names = ["*.devices.example.com"]
 ///
 /// [[cmp.mac_secrets]]
 /// reference = "client-ref-01"
@@ -61,6 +62,56 @@ pub struct CmpConfig {
     /// Each entry maps a reference number to a shared secret.
     #[serde(default)]
     pub mac_secrets: Vec<CmpMacSecret>,
+
+    // ── Enrollment authorization (NIAP CA PP FDP_ACF.1) ──────────────────
+    //
+    // CMP has no label in its path, so the `[[est.labels]]` controls cannot
+    // apply to it. These are their CMP counterparts, for ir, cr and kur.
+    /// Require the requested Common Name to equal the authenticated identity.
+    ///
+    /// The identity of a signed request is its signer certificate's first SAN,
+    /// or its subject DN when it has none. For a MAC-protected request it is
+    /// the shared secret's `reference`. The unauthenticated CMP `sender` field
+    /// is never used for a signed request.
+    #[serde(default)]
+    pub require_cn_match: bool,
+
+    /// Require the authenticated identity to appear in the requested SAN.
+    #[serde(default)]
+    pub require_san_match: bool,
+
+    /// Permitted dNSName patterns.  When non-empty, every requested dNSName
+    /// SAN must match one entry.
+    #[serde(default)]
+    pub permitted_dns_names: Vec<String>,
+
+    /// Permitted iPAddress SANs (textual form).  When non-empty, every
+    /// requested iPAddress SAN must equal one entry.
+    #[serde(default)]
+    pub permitted_ip_addresses: Vec<String>,
+
+    /// Permitted rfc822Name patterns.  When non-empty, every requested
+    /// rfc822Name SAN must match one entry.
+    #[serde(default)]
+    pub permitted_emails: Vec<String>,
+}
+
+impl CmpConfig {
+    /// The enrollment-authorization policy for CMP requests.  `require_san` is
+    /// the server-wide `[est].require_san`, which covers every transport.
+    pub fn enroll_policy(
+        &self,
+        require_san: bool,
+    ) -> crate::auth::enroll_authz::EnrollAuthzPolicy<'_> {
+        crate::auth::enroll_authz::EnrollAuthzPolicy {
+            require_san,
+            require_cn_match: self.require_cn_match,
+            require_san_match: self.require_san_match,
+            permitted_dns_names: &self.permitted_dns_names,
+            permitted_ip_addresses: &self.permitted_ip_addresses,
+            permitted_emails: &self.permitted_emails,
+        }
+    }
 }
 
 /// A shared secret entry for CMP MAC-based protection.
@@ -96,6 +147,11 @@ impl Default for CmpConfig {
             mac_algorithm: default_mac_algorithm(),
             reference_cert_profile: None,
             mac_secrets: Vec::new(),
+            require_cn_match: false,
+            require_san_match: false,
+            permitted_dns_names: Vec::new(),
+            permitted_ip_addresses: Vec::new(),
+            permitted_emails: Vec::new(),
         }
     }
 }

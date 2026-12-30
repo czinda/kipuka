@@ -64,13 +64,8 @@ pub async fn try_extract_mtls(parts: &Parts, _app: &Arc<AppState>) -> Option<Aut
     let sans = extract_subject_alt_names(cert_der);
     let ekus = extract_extended_key_usage(cert_der);
 
-    // Build the identity string: prefer the first SAN if available,
-    // otherwise fall back to the subject DN.
-    let identity = sans
-        .first()
-        .cloned()
-        .or_else(|| subject_dn.clone())
-        .unwrap_or_else(|| "unknown".to_string());
+    let identity =
+        resolve_identity(&sans, subject_dn.as_deref()).unwrap_or_else(|| "unknown".to_string());
 
     if let Err(e) = check_revocation(cert_der, _app).await {
         warn!(error = %e, identity = %identity, "certificate revocation check failed");
@@ -85,6 +80,28 @@ pub async fn try_extract_mtls(parts: &Parts, _app: &Arc<AppState>) -> Option<Aut
         subject_alt_names: sans,
         extended_key_usage: ekus,
     })
+}
+
+/// Identity of a certificate holder: the first SAN if available, otherwise the
+/// subject DN.
+fn resolve_identity(sans: &[String], subject_dn: Option<&str>) -> Option<String> {
+    sans.first()
+        .map(String::as_str)
+        .or(subject_dn)
+        .map(str::to_string)
+}
+
+/// Identity of the holder of `cert_der`, by the same rule mTLS uses.  Empty
+/// when the certificate names nobody, which identity binding refuses.
+///
+/// The caller must already have verified the certificate and proof that the
+/// peer holds its key.
+pub(crate) fn certificate_identity(cert_der: &[u8]) -> String {
+    resolve_identity(
+        &extract_subject_alt_names(cert_der),
+        extract_subject_dn(cert_der).as_deref(),
+    )
+    .unwrap_or_default()
 }
 
 /// Validate that the mTLS client certificate identity matches the CSR subject.

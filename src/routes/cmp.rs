@@ -649,7 +649,9 @@ pub async fn post_cmp(
         .and_then(|alg| synta::ToDer::to_der(alg).ok())
         .unwrap_or_default();
 
-    match &cmp_req.protection {
+    // The identity the protection proves. A signed message's `sender` is only
+    // a claim by the client, so the identity comes from the signer certificate.
+    let identity = match &cmp_req.protection {
         CmpProtectionType::Signature {
             algorithm,
             cert_der,
@@ -690,6 +692,7 @@ pub async fn post_cmp(
             validate_cmp_signer(cert_der, &state).await?;
 
             tracing::info!("CMP signer certificate chain verified against CA truststore");
+            crate::auth::mtls::certificate_identity(cert_der)
         }
         CmpProtectionType::Mac { algorithm } => {
             if !cmp_config.allow_mac_protection {
@@ -791,8 +794,9 @@ pub async fn post_cmp(
                     "CMP MAC protection verification failed: MAC mismatch".into(),
                 ));
             }
+            secret_entry.reference.clone()
         }
-    }
+    };
 
     // Determine the expected response type.
     let response_type = cmp_req.message_type.expected_response().ok_or_else(|| {
@@ -802,7 +806,7 @@ pub async fn post_cmp(
         ))
     })?;
 
-    state.admit_enrollment(&cmp_req.sender, "cmp").await?;
+    state.admit_enrollment(&identity, "cmp").await?;
 
     // Dispatch based on message type.
     let response_body_der = match cmp_req.message_type {
@@ -813,7 +817,7 @@ pub async fn post_cmp(
                 ));
             }
             tracing::info!("CMP: processing initialization request (ir)");
-            process_enrollment_request(&state, &cmp_req, "ir").await?
+            process_enrollment_request(&state, cmp_config, &cmp_req, &identity, "ir").await?
         }
         CmpMessageType::Cr => {
             if !cmp_config.allow_cr {
@@ -822,7 +826,7 @@ pub async fn post_cmp(
                 ));
             }
             tracing::info!("CMP: processing certification request (cr)");
-            process_enrollment_request(&state, &cmp_req, "cr").await?
+            process_enrollment_request(&state, cmp_config, &cmp_req, &identity, "cr").await?
         }
         CmpMessageType::Kur => {
             if !cmp_config.allow_kur {
@@ -834,7 +838,7 @@ pub async fn post_cmp(
             // KUR is treated identically to CR for certificate issuance;
             // additional validation (old cert not revoked) is a policy check
             // that the protection verification above enforces.
-            process_enrollment_request(&state, &cmp_req, "kur").await?
+            process_enrollment_request(&state, cmp_config, &cmp_req, &identity, "kur").await?
         }
         CmpMessageType::Rr => {
             if !cmp_config.allow_rr {
@@ -959,7 +963,9 @@ fn format_general_name(gn: &synta_certificate::GeneralName<'_>) -> String {
 /// `CertRepMessage` for the response body.
 async fn process_enrollment_request(
     state: &Arc<AppState>,
+    cmp_config: &crate::config::CmpConfig,
     cmp_req: &CmpRequest,
+    identity: &str,
     req_type: &str,
 ) -> Result<Vec<u8>, KipukaError> {
     // Parse CertReqMessages (SEQUENCE OF CertReqMsg) from the body DER.
@@ -1004,6 +1010,32 @@ async fn process_enrollment_request(
         spki_len = spki_der.len(),
         "CMP {}: extracted certificate request template", req_type,
     );
+
+    // ── Enrollment authorization (NIAP CA PP FDP_ACF.1) ────────────────────
+    //
+    // Issuance copies the requested subjectAltName into the certificate on the
+    // precondition that the route authorized it.
+    let policy = cmp_config.enroll_policy(state.config.est.require_san == Some(true));
+    if let Err(reason) =
+        crate::auth::enroll_authz::authorize_cert_template(cert_template, identity, &policy)
+    {
+        tracing::warn!(
+            identity = %identity,
+            request_type = %req_type,
+            reason = %reason,
+            "CMP enrollment rejected: template not authorized for requester"
+        );
+        state
+            .record_audit_event_with_actor(
+                "cmp_denied",
+                identity,
+                &format!("type={req_type}, identity={identity}, reason={reason}"),
+            )
+            .await;
+        return Err(KipukaError::Forbidden(format!(
+            "enrollment not authorized: {reason}"
+        )));
+    }
 
     // Select the default CA for enrollment.
     let ca_id = state
