@@ -104,8 +104,7 @@ described working code as absent.
 ### Not wired / partial today (see tracking issues #5–#22)
 These are advertised elsewhere but do **not** serve traffic in the current build:
 EST-coaps DTLS (#9), OCSP stapling (#12), PQC issuance (#13), CNSA validation (#20), RFC 9688
-CMC validation (#21), CRMF in CMC (#16). CoAP audit events are written fire-and-forget rather
-than awaited (#23) and are not yet persisted to the audit trail (#24).
+CMC validation (#21), CRMF in CMC (#16).
 
 Resolved since that audit, verified against this tree: server-side key generation (#17),
 CMS-EST routes (#10), OTP authentication (#6), serverkeygen over CoAP (#18), `/fullcmc` route
