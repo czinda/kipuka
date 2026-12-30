@@ -22,6 +22,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and only ML-DSA client certificates need one. `true` requires a SAN on both,
   `false` on neither. Independent of `require_san_match`, which still needs the
   identity in a SAN.
+- `[tls.ocsp_stapling]` now works: the EST and admin listeners staple an OCSP
+  response for their own certificate. The section was accepted before but did
+  nothing. The issuer certificate must follow the server's in `cert_file`. The
+  response's signature and validity are checked before it is stapled, and it is
+  never stapled past its expiry. With `soft_fail = false`, startup fails if the
+  first fetch does. **A must-staple certificate (RFC 7633) with stapling
+  disabled is now a startup error**, as clients would abort every handshake.
 - ML-DSA-44/65/87 TLS server keys on a PKCS#11 token.
 - `[dogtag] agent_key_file` accepts a `pkcs11:` URI. These Dogtag connections
   use rustls and trust only `ca_cert_file`.

@@ -20,6 +20,16 @@ ca_file = "/etc/kipuka/tls/client-ca-bundle.pem"
 # whose certificate is in cert_file:
 # key_file = "pkcs11:token=kipuka;object=tls-server;type=private"
 
+# OCSP stapling for this server's certificate; required if that certificate is
+# must-staple. cert_file must hold the issuer certificate after the server's.
+# [tls.ocsp_stapling]
+# enabled = true
+# Default: the OCSP URL in the certificate.
+# responder_url = "http://ocsp.example.com/"
+# refresh_interval_secs = 14400
+# false: do not start if the first response cannot be fetched.
+# soft_fail = true
+
 # [hsm]
 # provider = "kryoptic"
 # library_path = "/usr/lib64/pkcs11/libkryoptic_pkcs11.so"

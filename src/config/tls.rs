@@ -188,7 +188,9 @@ pub struct OcspStaplingConfig {
     ///
     /// Default: `14400` (4 hours).  OCSP responses typically have a
     /// `nextUpdate` validity of 24-48 hours, so refreshing every 4
-    /// hours provides adequate margin.
+    /// hours provides adequate margin.  A response that expires sooner is
+    /// refreshed halfway through its validity, and a failed fetch is
+    /// retried within 5 minutes.  The minimum is 60 seconds.
     #[serde(default = "default_ocsp_refresh_interval")]
     pub refresh_interval_secs: u64,
 
@@ -202,9 +204,9 @@ pub struct OcspStaplingConfig {
     /// is logged on each failed refresh attempt.
     ///
     /// When `false` (hard-fail mode), the server refuses to start
-    /// if the initial OCSP fetch fails, and transitions to
-    /// unhealthy status if subsequent refreshes fail with no valid
-    /// cached response.
+    /// if the initial OCSP fetch fails.  A later failure is logged as an
+    /// error; the cached response is stapled until it expires, and none
+    /// after that.
     ///
     /// Default: `true`.
     #[serde(default = "default_soft_fail")]
