@@ -458,12 +458,7 @@ async fn run() -> Result<(), String> {
                 return Err("separate admin listener requires TLS".into());
             }
             let tls = kipuka::tls::admin_listener_config(&config.tls, admin);
-            let acceptor = kipuka::tls::build_tls_acceptor_with(
-                &tls,
-                hsm_for_tls.as_ref(),
-                config.est.require_san,
-            )
-            .map_err(|e| e.to_string())?;
+            let acceptor = tls_acceptor(&tls, hsm_for_tls.as_ref(), config.est.require_san).await?;
             let listener = tokio::net::TcpListener::bind(addr)
                 .await
                 .map_err(|e| format!("admin listener {addr}: {e}"))?;
@@ -486,12 +481,8 @@ async fn run() -> Result<(), String> {
 
     if config.tls.enabled {
         tracing::info!("TLS enabled — building acceptor");
-        let acceptor = kipuka::tls::build_tls_acceptor_with(
-            &config.tls,
-            hsm_for_tls.as_ref(),
-            config.est.require_san,
-        )
-        .map_err(|e| e.to_string())?;
+        let acceptor =
+            tls_acceptor(&config.tls, hsm_for_tls.as_ref(), config.est.require_san).await?;
 
         let listener = tokio::net::TcpListener::bind(&listen_addr)
             .await
@@ -548,6 +539,20 @@ async fn run() -> Result<(), String> {
     .await;
 
     Ok(())
+}
+
+/// Build a listener's TLS acceptor and start its OCSP stapler, if configured.
+async fn tls_acceptor(
+    tls: &kipuka::config::TlsConfig,
+    hsm: Option<&Arc<kipuka_hsm::HsmContext>>,
+    require_san: Option<bool>,
+) -> Result<tokio_rustls::TlsAcceptor, String> {
+    let endpoint =
+        kipuka::tls::build_tls_endpoint(tls, hsm, require_san).map_err(|e| e.to_string())?;
+    if let Some(stapler) = endpoint.stapler {
+        stapler.start().await.map_err(|e| e.to_string())?;
+    }
+    Ok(endpoint.acceptor)
 }
 
 /// Serve plain HTTP with graceful shutdown.

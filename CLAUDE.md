@@ -71,7 +71,7 @@ described working code as absent.
   The `OtpStore::placeholder()` that made this look unimplemented was never read and has
   been removed (#6). Note `kipuka-otp`'s `DbOtpStore`/`OtpGenerator`/`OtpValidator` are
   still unused by the server.
-- 🟡 Revocation/security: OCSP checking ✅; CRL fallback only on mTLS re-enroll path (#19); OCSP stapling built but not wired into TLS (#12); ✅ CSR self-signature/PoP **is** enforced at the `ca::issue::issue_certificate` chokepoint (RFC 7030 §4.2), so every direct-signing path inherits it; a failed PoP now returns 400 and is audited as enroll.reject (tracked by #5, now closed; see tests/csr_pop.rs)
+- 🟡 Revocation/security: OCSP checking ✅; CRL fallback only on mTLS re-enroll path (#19); ✅ OCSP stapling (`[tls.ocsp_stapling]`, off by default) on the EST and admin listeners, verified before it is stapled; a must-staple certificate with stapling off refuses to start (#12, `tests/tls_ocsp_stapling.rs`; the PKCS#11-key path shares the resolver but is not covered by CI); ✅ CSR self-signature/PoP **is** enforced at the `ca::issue::issue_certificate` chokepoint (RFC 7030 §4.2), so every direct-signing path inherits it; a failed PoP now returns 400 and is audited as enroll.reject (tracked by #5, now closed; see tests/csr_pop.rs)
 - 🟡 CoAP transport (RFC 7252/9148/9483): EST-coaps enrollment works over **plaintext**
   CoAP; DTLS not implemented (#9). ✅ serverkeygen over CoAP returns the key and certificate
   in an RFC 8710 `multipart/core` container; the part ordering has not been re-checked
@@ -103,7 +103,7 @@ described working code as absent.
 
 ### Not wired / partial today (see tracking issues #5–#22)
 These are advertised elsewhere but do **not** serve traffic in the current build:
-EST-coaps DTLS (#9), OCSP stapling (#12), PQC issuance (#13), CNSA validation (#20), RFC 9688
+EST-coaps DTLS (#9), PQC issuance (#13), CNSA validation (#20), RFC 9688
 CMC validation (#21), CRMF in CMC (#16).
 
 Resolved since that audit, verified against this tree: server-side key generation (#17),

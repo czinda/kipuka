@@ -181,6 +181,18 @@ impl Default for OcspConfig {
     }
 }
 
+/// A verified OCSP response for the server's own certificate.
+#[derive(Debug, Clone)]
+pub struct StapledResponse {
+    /// DER-encoded `OCSPResponse`, exactly as the responder sent it.
+    pub der: Vec<u8>,
+    /// Status the responder reports for the certificate.
+    pub status: OcspStatus,
+    /// Time left until `nextUpdate`, or until one hour after `thisUpdate`
+    /// when the responder gives none.
+    pub valid_for: Duration,
+}
+
 /// OCSP client for checking certificate revocation status.
 ///
 /// Thread-safe: all methods take `&self` and the cache uses `DashMap`
@@ -276,26 +288,16 @@ impl OcspClient {
         Ok(status)
     }
 
-    /// Returns a stapled OCSP response for the EST server's own certificate.
+    /// Fetch an OCSP response for the server's own certificate, to staple in
+    /// the TLS handshake (RFC 6066 §8).
     ///
-    /// OCSP stapling (RFC 6066 §8) allows the server to include a pre-fetched
-    /// OCSP response in the TLS handshake, avoiding the client needing to
-    /// contact the OCSP responder separately.
-    ///
-    /// # Arguments
-    ///
-    /// * `server_cert_der` - DER-encoded server certificate
-    /// * `issuer_der` - DER-encoded issuer certificate
-    ///
-    /// # Returns
-    ///
-    /// The DER-encoded OCSP response suitable for TLS stapling, or an error
-    /// if the response cannot be obtained.
+    /// The response is verified as a client would verify it: signature,
+    /// matching CertID and validity interval.
     pub async fn get_stapled_response(
         &self,
         server_cert_der: &[u8],
         issuer_der: &[u8],
-    ) -> OcspResult<Vec<u8>> {
+    ) -> OcspResult<StapledResponse> {
         if !self.config.enabled {
             return Err(OcspError::Transport("OCSP not enabled".to_string()));
         }
@@ -304,10 +306,14 @@ impl OcspClient {
         let responder_url = self.resolve_responder_url(server_cert_der)?;
         let request_der = self.build_ocsp_request(&cert_id)?;
 
-        let response = self.send_ocsp_request(&responder_url, &request_der).await?;
+        let der = self.send_ocsp_request(&responder_url, &request_der).await?;
         let mut valid_for = Duration::ZERO;
-        self.parse_ocsp_response(&response, &cert_id, issuer_der, None, &mut valid_for)?;
-        Ok(response)
+        let status = self.parse_ocsp_response(&der, &cert_id, issuer_der, None, &mut valid_for)?;
+        Ok(StapledResponse {
+            der,
+            status,
+            valid_for,
+        })
     }
 
     /// Evict expired entries from the response cache.
