@@ -2,6 +2,10 @@
 //! policy; Synta validates algorithms WebPKI cannot handle. The native-OpenSSL
 //! provider verifies handshake signatures.
 //! EST's request authentication layer continues to enforce revocation policy.
+//!
+//! Under `[tls].pqc_only` the classical half is closed: every certificate the
+//! client presents must hold an ML-DSA key and be signed with ML-DSA, and the
+//! handshake signature must be ML-DSA.
 
 use rustls::client::danger::HandshakeSignatureValid;
 use rustls::pki_types::{CertificateDer, UnixTime};
@@ -18,6 +22,8 @@ use std::sync::Arc;
 pub(super) struct SyntaClientCertVerifier {
     store: OwnedStore,
     classical: Arc<dyn ClientCertVerifier>,
+    /// `[tls].pqc_only`: refuse classical certificates and signatures.
+    ml_dsa_only: bool,
 }
 
 impl std::fmt::Debug for SyntaClientCertVerifier {
@@ -25,13 +31,14 @@ impl std::fmt::Debug for SyntaClientCertVerifier {
         f.debug_struct("SyntaClientCertVerifier")
             .field("required", &self.client_auth_mandatory())
             .field("trust_anchors", &self.store.len())
+            .field("ml_dsa_only", &self.ml_dsa_only)
             .finish()
     }
 }
 
 impl SyntaClientCertVerifier {
-    /// `provider` is the post-quantum-only provider; `None` uses the process
-    /// default.
+    /// `provider` is the post-quantum-only provider, and with it only ML-DSA
+    /// client certificates are accepted; `None` uses the process default.
     pub(super) fn new(
         roots: &[CertificateDer<'_>],
         required: bool,
@@ -61,7 +68,11 @@ impl SyntaClientCertVerifier {
         let classical = builder
             .build()
             .map_err(|e| KipukaError::Tls(format!("client verifier build: {e}")))?;
-        Ok(Self { store, classical })
+        Ok(Self {
+            store,
+            classical,
+            ml_dsa_only: provider.is_some(),
+        })
     }
 }
 
@@ -80,6 +91,12 @@ impl ClientCertVerifier for SyntaClientCertVerifier {
         intermediates: &[CertificateDer<'_>],
         now: UnixTime,
     ) -> Result<ClientCertVerified, Error> {
+        if self.ml_dsa_only {
+            let chain = std::iter::once(end_entity).chain(intermediates);
+            kipuka_util::pqc::require_ml_dsa(chain.map(|der| der.as_ref())).map_err(|e| {
+                Error::General(format!("tls.pqc_only refuses the client certificate: {e}"))
+            })?;
+        }
         // Do not tighten the established classical policy (for example, WebPKI
         // accepts clients without an AKI), or bypass a validation rejection.
         // Only an unsupported signature algorithm enters the PQ-aware policy.
@@ -119,6 +136,9 @@ impl ClientCertVerifier for SyntaClientCertVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, Error> {
+        if self.ml_dsa_only {
+            return Err(classical_signature(dss));
+        }
         rustls::crypto::verify_tls12_signature(
             message,
             cert,
@@ -137,6 +157,7 @@ impl ClientCertVerifier for SyntaClientCertVerifier {
             SignatureScheme::ML_DSA_44 => oids::ML_DSA_44,
             SignatureScheme::ML_DSA_65 => oids::ML_DSA_65,
             SignatureScheme::ML_DSA_87 => oids::ML_DSA_87,
+            _ if self.ml_dsa_only => return Err(classical_signature(dss)),
             _ => {
                 return rustls::crypto::verify_tls13_signature(
                     message,
@@ -162,6 +183,9 @@ impl ClientCertVerifier for SyntaClientCertVerifier {
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        if self.ml_dsa_only {
+            return kipuka_util::pqc::ML_DSA_SCHEMES.to_vec();
+        }
         let mut schemes = rustls_native_ossl::SUPPORTED_SIG_ALGS.supported_schemes();
         schemes.extend([
             SignatureScheme::ML_DSA_44,
@@ -170,4 +194,11 @@ impl ClientCertVerifier for SyntaClientCertVerifier {
         ]);
         schemes
     }
+}
+
+fn classical_signature(dss: &DigitallySignedStruct) -> Error {
+    Error::General(format!(
+        "tls.pqc_only refuses the {:?} handshake signature: only ML-DSA is accepted",
+        dss.scheme
+    ))
 }

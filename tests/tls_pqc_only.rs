@@ -50,14 +50,25 @@ async fn openssl_client(
     groups: &str,
     max: Option<SslVersion>,
 ) -> Result<SslVersion, String> {
+    openssl_client_as(pki, config, "client", groups, max).await
+}
+
+/// [`openssl_client`], presenting `<identity>.pem` with `<identity>.key`.
+async fn openssl_client_as(
+    pki: &Pki,
+    config: &TlsConfig,
+    identity: &str,
+    groups: &str,
+    max: Option<SslVersion>,
+) -> Result<SslVersion, String> {
     let (addr, server) = serve(config).await;
     let mut connector = SslConnector::builder(SslMethod::tls_client()).unwrap();
     connector.set_ca_file(pki.path("ca.pem")).unwrap();
     connector
-        .set_certificate_chain_file(pki.path("client.pem"))
+        .set_certificate_chain_file(pki.path(&format!("{identity}.pem")))
         .unwrap();
     connector
-        .set_private_key_file(pki.path("client.key"), SslFiletype::PEM)
+        .set_private_key_file(pki.path(&format!("{identity}.key")), SslFiletype::PEM)
         .unwrap();
     connector.set_groups_list(groups).unwrap();
     connector.set_max_proto_version(max).unwrap();
@@ -163,6 +174,111 @@ async fn pqc_only_refuses_classical_key_exchange_and_tls_1_2() {
     )
     .await
     .unwrap_err();
+}
+
+fn startup_error(config: &TlsConfig) -> String {
+    match kipuka::tls::build_tls_acceptor(config, None) {
+        Ok(_) => panic!("the listener started"),
+        Err(error) => error.to_string(),
+    }
+}
+
+#[test]
+fn pqc_only_refuses_to_start_with_a_classical_server_key() {
+    if !pqc::available() {
+        return;
+    }
+    let pki = Pki::new();
+    pki.leaf("ca", "ec-server", "serverAuth", "EC", true);
+    let config = TlsConfig {
+        cert_file: pki.file("ec-server.pem"),
+        key_file: pki.file("ec-server.key"),
+        ..config(&pki, true)
+    };
+
+    let error = startup_error(&config);
+    assert!(error.contains("pqc_only"), "{error}");
+    assert!(error.contains("ML-DSA"), "{error}");
+}
+
+/// The key is ML-DSA but a classical CA vouches for it, so a classical
+/// signature still authenticates the server.
+#[test]
+fn pqc_only_refuses_to_start_with_a_classically_signed_server_certificate() {
+    if !pqc::available() {
+        return;
+    }
+    let pki = Pki::new();
+    pki.classical_ca();
+    pki.leaf("ec-ca", "mixed-server", "serverAuth", "ML-DSA-65", true);
+    let config = TlsConfig {
+        cert_file: pki.file("mixed-server.pem"),
+        key_file: pki.file("mixed-server.key"),
+        ..config(&pki, true)
+    };
+
+    let error = startup_error(&config);
+    assert!(error.contains("pqc_only"), "{error}");
+    assert!(error.contains("ML-DSA"), "{error}");
+}
+
+#[tokio::test]
+async fn pqc_only_refuses_a_classical_client_key() {
+    if !pqc::available() {
+        return;
+    }
+    let pki = Pki::new();
+    pki.leaf("ca", "ec-client", "clientAuth", "EC", true);
+    let config = config(&pki, true);
+
+    openssl_client_as(&pki, &config, "ec-client", "X25519MLKEM768", None)
+        .await
+        .unwrap_err();
+    // The same client is welcome with its ML-DSA identity.
+    openssl_client_as(&pki, &config, "client", "X25519MLKEM768", None)
+        .await
+        .unwrap();
+}
+
+/// An ML-DSA client key certified by a classical CA that the listener trusts.
+#[tokio::test]
+async fn pqc_only_refuses_a_classically_signed_client_certificate() {
+    if !pqc::available() {
+        return;
+    }
+    let pki = Pki::new();
+    pki.classical_ca();
+    pki.leaf("ec-ca", "mixed-client", "clientAuth", "ML-DSA-65", true);
+    let config = TlsConfig {
+        ca_file: pki.file("both-cas.pem"),
+        ..config(&pki, true)
+    };
+
+    openssl_client_as(&pki, &config, "mixed-client", "X25519MLKEM768", None)
+        .await
+        .unwrap_err();
+    openssl_client_as(&pki, &config, "client", "X25519MLKEM768", None)
+        .await
+        .unwrap();
+}
+
+/// Without the switch, the same classical client certificate is accepted.
+#[tokio::test]
+async fn the_default_listener_still_accepts_a_classical_client_key() {
+    if !pqc::available() {
+        return;
+    }
+    let pki = Pki::new();
+    pki.leaf("ca", "ec-client", "clientAuth", "EC", true);
+    // A classical server key, which the default provider can load.
+    pki.leaf("ca", "server", "serverAuth", "EC", true);
+    let config = config(&pki, false);
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
+    openssl_client_as(&pki, &config, "ec-client", "X25519:P-256", None)
+        .await
+        .unwrap();
 }
 
 /// The switch is opt-in: without it the listener offers what it always did.

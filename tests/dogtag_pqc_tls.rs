@@ -8,7 +8,7 @@ mod pqc;
 use std::net::SocketAddr;
 
 use kipuka_dogtag::{DogtagClient, DogtagConfig, DogtagTls, KraClient};
-use pqc::{Pki, serve};
+use pqc::{Pki, serve, serve_as};
 use rustls::pki_types::{PrivateKeyDer, pem::PemObject};
 
 fn config(pki: &Pki, addr: SocketAddr, agent_key: &str) -> DogtagConfig {
@@ -79,6 +79,63 @@ async fn pqc_only_client_refuses_a_classical_only_server() {
 
     let client = DogtagClient::with_tls(&config, &PQC).unwrap();
     assert!(!client.health_check().await.unwrap());
+}
+
+/// The key exchange is post-quantum, but the server proves itself with ECDSA.
+#[tokio::test]
+async fn pqc_only_client_refuses_a_classical_server_key() {
+    if !pqc::available() {
+        return;
+    }
+    let pki = Pki::new();
+    pki.leaf("ca", "ec-server", "serverAuth", "EC", true);
+    let addr = serve_as(&pki, "X25519MLKEM768", "ec-server");
+    let config = config(&pki, addr, &pki.file("client.key"));
+
+    let client = DogtagClient::with_tls(&config, &PQC).unwrap();
+    assert!(!client.health_check().await.unwrap());
+}
+
+/// An ML-DSA server key certified by a classical CA that the client trusts.
+#[tokio::test]
+async fn pqc_only_client_refuses_a_classically_signed_server_certificate() {
+    if !pqc::available() {
+        return;
+    }
+    let pki = Pki::new();
+    pki.classical_ca();
+    pki.leaf("ec-ca", "mixed-server", "serverAuth", "ML-DSA-65", true);
+    let addr = serve_as(&pki, "X25519MLKEM768", "mixed-server");
+    let mut config = config(&pki, addr, &pki.file("client.key"));
+    config.ca_cert_file = pki.file("both-cas.pem");
+
+    let client = DogtagClient::with_tls(&config, &PQC).unwrap();
+    assert!(!client.health_check().await.unwrap());
+
+    // The same trust bundle works against the ML-DSA server.
+    config.ca_url = format!("https://{}", serve(&pki, "X25519MLKEM768"))
+        .parse()
+        .unwrap();
+    let client = DogtagClient::with_tls(&config, &PQC).unwrap();
+    assert!(client.health_check().await.unwrap());
+}
+
+#[test]
+fn pqc_only_refuses_a_classical_agent_certificate() {
+    if !pqc::available() {
+        return;
+    }
+    let pki = Pki::new();
+    pki.leaf("ca", "ec-agent", "clientAuth", "EC", true);
+    let mut config = config(
+        &pki,
+        "127.0.0.1:1".parse().unwrap(),
+        &pki.file("ec-agent.key"),
+    );
+    config.agent_cert_file = pki.file("ec-agent.pem");
+
+    let error = DogtagClient::with_tls(&config, &PQC).err().unwrap();
+    assert!(error.to_string().contains("ML-DSA"), "{error}");
 }
 
 #[test]

@@ -7,7 +7,8 @@
 //! - Client certificate verification with a dedicated EST truststore
 //!   (RHELBU-3536 R18: separate from admin truststore)
 //! - TLS 1.2+ enforcement (NIAP CA PP FTP_TRP.1)
-//! - Post-quantum-only mode (`pqc_only`): TLS 1.3 with `X25519MLKEM768`
+//! - Post-quantum-only mode (`pqc_only`): TLS 1.3 with `X25519MLKEM768`,
+//!   and ML-DSA certificates and handshake signatures on both sides
 //! - Channel binding computation for `tls-server-end-point` (RFC 5929)
 //! - OCSP response stapling (RFC 6066 Section 8 / RFC 7633)
 //!
@@ -84,6 +85,16 @@ fn build_server_config(
         .then(kipuka_util::pqc::provider)
         .transpose()
         .map_err(|e| KipukaError::Tls(e.to_string()))?;
+    if pqc.is_some() {
+        kipuka_util::pqc::require_ml_dsa(cert_chain.iter().map(|der| der.as_ref())).map_err(
+            |e| {
+                KipukaError::Tls(format!(
+                    "[tls].pqc_only requires an ML-DSA server certificate chain, but in '{}' {e}",
+                    config.cert_file
+                ))
+            },
+        )?;
+    }
 
     // ── Configure client authentication ──────────────────────────────────
     let builder = match &pqc {
