@@ -59,32 +59,108 @@ enabled = true
     toml::from_str(toml_str).expect("failed to parse CoAP authz test config")
 }
 
-/// A labeled enroll whose CSR CN cannot match the (absent) authenticated
-/// identity is denied with 4.03 Forbidden — the policy is enforced over CoAP,
-/// not silently bypassed.
+/// A labeled enroll whose CSR CN differs from the authenticated DTLS identity
+/// is denied with 4.03 Forbidden by the label policy — the policy is enforced
+/// over CoAP, not silently bypassed.
+///
+/// The client is authenticated, so the denial can only come from the policy:
+/// an unauthenticated enroll is refused earlier, for any label, and would
+/// pass a test that looked at the code alone. The default label, which has no
+/// policy, is the control: the same request is not a policy denial there.
 #[tokio::test]
 async fn coap_simpleenroll_denied_by_label_policy() {
-    let server = TestServer::start_with_config(config_with_secure_label()).await;
+    let mut config = config_with_secure_label();
+    config.ocsp.enabled = false;
+    let server = TestServer::start_with_config(config).await;
+    // Authenticated as the test CA's own subject, which is not the CSR's CN.
+    let client_cert = kipuka_coap::dtls::ClientCertInfo::from_der(&server.ca.cert_der).unwrap();
+    let (csr, _key) = common::generate_test_csr("CN=device-a.example.com", "rsa:2048");
     let handler = CoapEstHandler::new(server.state.clone());
-
-    // No client certificate → empty identity; `require_cn_match` cannot be
-    // satisfied by any non-empty CSR Common Name.
-    let (csr_der, _key) = common::generate_test_csr("CN=device-a.example.com", "rsa:2048");
-
-    let err = handler
-        .handle(
+    let enroll = move |label| {
+        handler.handle(
             EstOperation::SimpleEnroll,
-            Some("secure"),
-            &csr_der,
-            None,
-            None,
+            label,
+            &csr,
+            Some(285),
+            Some(&client_cert),
         )
-        .expect_err("labeled policy must deny a mismatched CSR");
+    };
+    let (secure, default) =
+        tokio::task::spawn_blocking(move || (enroll(Some("secure")), enroll(None)))
+            .await
+            .unwrap();
 
     assert!(
-        matches!(err, kipuka_coap::CoapError::Forbidden(_)),
-        "expected 4.03 Forbidden from FDP_ACF.1 denial, got {err:?}"
+        matches!(
+            &secure,
+            Err(kipuka_coap::CoapError::Forbidden(reason))
+                if reason.contains("does not match authenticated identity")
+        ),
+        "expected 4.03 Forbidden from the FDP_ACF.1 identity binding, got {secure:?}"
     );
+    assert!(
+        !format!("{default:?}").contains("not authorized"),
+        "the default label has no policy to deny with: {default:?}"
+    );
+}
+
+/// One CoAP simple enroll of a CSR with no subjectAltName, as an
+/// authenticated DTLS client, on the default label and on `secure`.
+async fn enroll_without_a_san(
+    require_san: Option<bool>,
+) -> Vec<Result<kipuka_coap::server::EstResponse, kipuka_coap::CoapError>> {
+    let mut config = config_with_secure_label();
+    config.est.labels[0].require_cn_match = false;
+    config.est.require_san = require_san;
+    config.ocsp.enabled = false;
+    let server = TestServer::start_with_config(config).await;
+    let client_cert = kipuka_coap::dtls::ClientCertInfo::from_der(&server.ca.cert_der).unwrap();
+    let (csr, _key) = common::generate_test_csr("CN=device-a.example.com", "rsa:2048");
+    let handler = CoapEstHandler::new(server.state.clone());
+    tokio::task::spawn_blocking(move || {
+        [None, Some("secure")]
+            .into_iter()
+            .map(|label| {
+                handler.handle(
+                    EstOperation::SimpleEnroll,
+                    label,
+                    &csr,
+                    Some(285),
+                    Some(&client_cert),
+                )
+            })
+            .collect()
+    })
+    .await
+    .unwrap()
+}
+
+/// `[est] require_san = true` reaches every label, the default one included,
+/// and every transport: a CSR with no subjectAltName is 4.03 Forbidden.
+#[tokio::test]
+async fn coap_simpleenroll_without_a_san_is_denied_when_require_san_is_set() {
+    for result in enroll_without_a_san(Some(true)).await {
+        assert!(
+            matches!(
+                &result,
+                Err(kipuka_coap::CoapError::Forbidden(reason)) if reason.contains("subjectAltName")
+            ),
+            "expected 4.03 Forbidden naming the SAN, got {result:?}"
+        );
+    }
+}
+
+/// Unset or `false`, the same request is not refused for its missing SAN.
+#[tokio::test]
+async fn coap_simpleenroll_without_a_san_is_not_denied_otherwise() {
+    for require_san in [None, Some(false)] {
+        for result in enroll_without_a_san(require_san).await {
+            assert!(
+                !format!("{result:?}").contains("subjectAltName"),
+                "require_san = {require_san:?}: {result:?}"
+            );
+        }
+    }
 }
 
 /// An unknown label is a routing/addressing failure (4.04 Not Found), kept

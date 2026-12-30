@@ -7,8 +7,9 @@
 
 use std::sync::Arc;
 
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::CryptoProvider;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime, pem::PemObject};
 use rustls::sign::{CertifiedKey, SigningKey};
 use url::Url;
 
@@ -18,7 +19,9 @@ use crate::{DogtagError, DogtagResult};
 /// How the Dogtag clients do TLS.
 #[derive(Debug, Clone, Default)]
 pub struct DogtagTls {
-    /// TLS 1.3 with `X25519MLKEM768` only, verified by OpenSSL.
+    /// TLS 1.3 with `X25519MLKEM768` only, verified by OpenSSL. The server's
+    /// certificate chain, its handshake signature and the agent certificate
+    /// chain must all be ML-DSA.
     pub pqc_only: bool,
     /// Signs for the agent certificate in place of reading `agent_key_file`.
     /// Required when that setting is a `pkcs11:` URI.
@@ -64,6 +67,11 @@ impl DogtagTls {
         let verifier = rustls_native_ossl::OsslServerCertVerifier::builder(&roots)
             .map_err(tls_error)?
             .build();
+        let verifier: Arc<dyn ServerCertVerifier> = if self.pqc_only {
+            Arc::new(MlDsaOnly(verifier))
+        } else {
+            Arc::new(verifier)
+        };
         let builder = if self.pqc_only {
             let provider =
                 kipuka_util::pqc::provider().map_err(|e| DogtagError::TlsError(e.to_string()))?;
@@ -75,18 +83,33 @@ impl DogtagTls {
         }
         .map_err(tls_error)?
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier));
+        .with_custom_certificate_verifier(verifier);
 
+        let agent_chain = || {
+            let chain = load_certs(&config.agent_cert_file)?;
+            if self.pqc_only {
+                kipuka_util::pqc::require_ml_dsa(chain.iter().map(|der| der.as_ref())).map_err(
+                    |e| {
+                        DogtagError::TlsError(format!(
+                            "tls.pqc_only requires an ML-DSA agent certificate chain, but in \
+                             '{}' {e}",
+                            config.agent_cert_file
+                        ))
+                    },
+                )?;
+            }
+            Ok::<_, DogtagError>(chain)
+        };
         let mut client = if !mtls {
             builder.with_no_client_auth()
         } else if let Some(key) = &self.agent_key {
-            let chain = load_certs(&config.agent_cert_file)?;
+            let chain = agent_chain()?;
             builder.with_client_cert_resolver(Arc::new(AgentCert(Arc::new(CertifiedKey::new(
                 chain,
                 Arc::clone(key),
             )))))
         } else {
-            let chain = load_certs(&config.agent_cert_file)?;
+            let chain = agent_chain()?;
             let key = PrivateKeyDer::from_pem_file(&config.agent_key_file)
                 .map_err(|e| DogtagError::TlsError(format!("Failed to load agent key: {e}")))?;
             builder
@@ -137,4 +160,59 @@ impl rustls::client::ResolvesClientCert for AgentCert {
     fn has_certs(&self) -> bool {
         true
     }
+}
+
+/// The server verifier for `pqc_only`: the inner verifier's path validation,
+/// behind a refusal of anything that is not ML-DSA.
+#[derive(Debug)]
+struct MlDsaOnly<V>(V);
+
+impl<V: ServerCertVerifier> ServerCertVerifier for MlDsaOnly<V> {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let chain = std::iter::once(end_entity).chain(intermediates);
+        kipuka_util::pqc::require_ml_dsa(chain.map(|der| der.as_ref())).map_err(|e| {
+            rustls::Error::General(format!("tls.pqc_only refuses the server certificate: {e}"))
+        })?;
+        self.0
+            .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Err(classical_signature(dss))
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        if !kipuka_util::pqc::ML_DSA_SCHEMES.contains(&dss.scheme) {
+            return Err(classical_signature(dss));
+        }
+        self.0.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        kipuka_util::pqc::ML_DSA_SCHEMES.to_vec()
+    }
+}
+
+fn classical_signature(dss: &rustls::DigitallySignedStruct) -> rustls::Error {
+    rustls::Error::General(format!(
+        "tls.pqc_only refuses the {:?} handshake signature: only ML-DSA is accepted",
+        dss.scheme
+    ))
 }

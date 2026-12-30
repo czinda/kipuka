@@ -37,7 +37,7 @@ may sit upstream of kipuka. This document covers what kipuka enforces directly.
 | S7.1.2.7 | subjectKeyIdentifier MUST be present | Computed from the SHA-1 hash of the subscriber's public key (method 1 per RFC 5280 S4.2.1.2). |
 | S7.1.2.1 | basicConstraints: cA=FALSE for subscriber certs | Always set. CA certificates are never issued via EST enrollment. |
 | S7.1.2.4 | keyUsage MUST be present and critical | Set per label configuration. Default: digitalSignature + keyEncipherment for RSA, digitalSignature for EC. |
-| S7.1.2.2 | subjectAlternativeName MUST be present | Enforced by `require_san` label option (default: true for public-trust labels). |
+| S7.1.2.2 | subjectAlternativeName MUST be present | Enforced when `[est] require_san = true`: a CSR with no SAN is rejected on every label. Unset by default, so it must be set for public-trust use. |
 | S7.1.2.8 | CRL Distribution Points or AIA OCSP | Configurable per CA. Added from CA configuration, not from CSR. |
 
 ## Validity Period (BR S6.3.2)

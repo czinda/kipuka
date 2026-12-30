@@ -195,20 +195,66 @@ Migrations run at startup when `database.run_migrations = true`; there is no
 
 `[tls] pqc_only = true` (default `false`) limits the EST and admin listeners and
 the Dogtag client to TLS 1.3 with the hybrid `X25519MLKEM768` key exchange,
-using OpenSSL 3.5 or later in place of `ring`. ML-DSA certificates are accepted
-from either side. `min_protocol` is raised to 1.3; `max_protocol = "1.2"`, a
-disabled listener, a plain-HTTP Dogtag URL and `accept_invalid_certs` are
-configuration errors. If OpenSSL or the system crypto policy does not offer the
-group, startup fails.
+using OpenSSL 3.5 or later in place of `ring`, and requires ML-DSA certificates.
+`min_protocol` is raised to 1.3; `max_protocol = "1.2"`, a disabled listener, a
+plain-HTTP Dogtag URL and `accept_invalid_certs` are configuration errors. If
+OpenSSL or the system crypto policy does not offer the group, startup fails.
+
+The key exchange is hybrid: X25519 and ML-KEM-768 together. Authentication is
+not. With the switch on, a certificate counts as ML-DSA only if it holds an
+ML-DSA-44, -65 or -87 public key and is itself signed with ML-DSA, and kipuka
+refuses:
+
+- to start, if any certificate in `[tls] cert_file` is not ML-DSA. This
+  includes an ML-DSA server key certified by an RSA or ECDSA CA;
+- a client certificate chain in which the certificate or any intermediate the
+  client sends is not ML-DSA, on the EST and admin listeners;
+- a client handshake signature that is not ML-DSA;
+- a Dogtag CA or KRA server whose certificate, any intermediate it sends, or
+  handshake signature is not ML-DSA;
+- to build the Dogtag clients, if any certificate in `[dogtag] agent_cert_file`
+  is not ML-DSA.
+
+The check covers every certificate a peer presents. A trust anchor is not
+presented, so `ca_file` and `ca_cert_file` are not inspected, but a chain that
+passes ends at an ML-DSA anchor: its last certificate only verifies under an
+ML-DSA key. Classical roots in those files are harmless and unusable.
 
 `[tls] key_file` and `[dogtag] agent_key_file` may be `pkcs11:` URIs naming
-ML-DSA, ECDSA or RSA keys on the `[hsm]` token. The private key stays in the
-token; the certificate comes from `cert_file` or `agent_cert_file`.
+ML-DSA, ECDSA or RSA keys on the `[hsm]` token; with `pqc_only` they must be
+ML-DSA. The private key stays in the token; the certificate comes from
+`cert_file` or `agent_cert_file`.
 
-The switch restricts key exchange and protocol version, not certificate
-algorithms: classical certificates that chain to a trusted CA are still
-accepted. It does not cover the other outbound HTTPS clients (HA health probes,
-OCSP, CRL retrieval).
+The switch does not cover the other outbound HTTPS clients (HA health probes,
+OCSP, CRL retrieval), nor the algorithm of the certificates kipuka issues.
+
+### Requiring a subjectAltName
+
+`[est] require_san` says whether a subjectAltName is required. It is unset by
+default, which keeps the behavior from before the setting existed.
+
+| `require_san` | CSR with no SAN | TLS client certificate with no SAN |
+|---|---|---|
+| unset (default) | accepted | rejected if its chain contains ML-DSA, accepted if it is all RSA or ECDSA |
+| `true` | rejected, 403 (CoAP 4.03) | rejected in the handshake |
+| `false` | accepted | accepted |
+
+The unset row is uneven because ML-DSA client certificates are validated with
+CA/Browser Forum leaf rules, which demand a SAN, and classical ones are not.
+`false` drops that demand and keeps every other check; a SAN that is present is
+still validated.
+
+The CSR rule applies to every label, the default one included, wherever the
+per-label enrollment policy already applies: `/simpleenroll`, `/simplereenroll`,
+`/serverkeygen`, PKCS #10 requests in `/fullcmc`, the CMS-EST and STAR routes
+and EST-coaps. CRMF requests in `/fullcmc` are not checked. The client-certificate rule applies to the EST and admin
+listeners. Neither looks at what the SAN contains.
+
+`require_san_match` on an `[[est.label]]` is a separate, stricter control: the
+authenticated identity must be one of the CSR's SAN entries. It therefore
+rejects a CSR with no SAN whatever `require_san` says, and `require_san = false`
+does not loosen it. `require_san = true` adds nothing to a label that already
+sets `require_san_match`, but covers the labels that do not.
 
 
 ## Standards references and implementation scope

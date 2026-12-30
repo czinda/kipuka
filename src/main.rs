@@ -458,8 +458,12 @@ async fn run() -> Result<(), String> {
                 return Err("separate admin listener requires TLS".into());
             }
             let tls = kipuka::tls::admin_listener_config(&config.tls, admin);
-            let acceptor = kipuka::tls::build_tls_acceptor(&tls, hsm_for_tls.as_ref())
-                .map_err(|e| e.to_string())?;
+            let acceptor = kipuka::tls::build_tls_acceptor_with(
+                &tls,
+                hsm_for_tls.as_ref(),
+                config.est.require_san,
+            )
+            .map_err(|e| e.to_string())?;
             let listener = tokio::net::TcpListener::bind(addr)
                 .await
                 .map_err(|e| format!("admin listener {addr}: {e}"))?;
@@ -482,8 +486,12 @@ async fn run() -> Result<(), String> {
 
     if config.tls.enabled {
         tracing::info!("TLS enabled — building acceptor");
-        let acceptor = kipuka::tls::build_tls_acceptor(&config.tls, hsm_for_tls.as_ref())
-            .map_err(|e| e.to_string())?;
+        let acceptor = kipuka::tls::build_tls_acceptor_with(
+            &config.tls,
+            hsm_for_tls.as_ref(),
+            config.est.require_san,
+        )
+        .map_err(|e| e.to_string())?;
 
         let listener = tokio::net::TcpListener::bind(&listen_addr)
             .await

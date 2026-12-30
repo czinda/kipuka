@@ -225,6 +225,28 @@ pub struct EstConfig {
     /// Default: 86400 (1 day).
     #[serde(default = "default_renewal_retry_after")]
     pub renewal_retry_after_secs: u64,
+
+    /// Whether a subjectAltName is required.  Default: unset.
+    ///
+    /// - unset — the behavior from before this setting existed: a CSR needs
+    ///   no SAN, and a TLS client certificate needs one only when its chain
+    ///   contains ML-DSA (those are validated with CA/Browser Forum leaf
+    ///   rules, which demand a SAN; classical chains are not).
+    /// - `true` — a CSR with no SAN is rejected with 403 on every label and
+    ///   transport, and a TLS client certificate with no SAN is rejected in
+    ///   the handshake, whatever its algorithm.
+    /// - `false` — a SAN is never required: an ML-DSA client certificate
+    ///   without one is accepted.
+    ///
+    /// The client-certificate half applies to the EST and admin listeners
+    /// alike, which share one verifier.
+    ///
+    /// This asks only that a SAN is present.  `require_san_match` on a label
+    /// is separate and stricter — the authenticated identity must be one of
+    /// the CSR's SAN entries — so it rejects a CSR with no SAN even when this
+    /// is `false`.
+    #[serde(default)]
+    pub require_san: Option<bool>,
 }
 
 /// `[[est.label]]` — per-label enrollment profile.
@@ -355,6 +377,7 @@ impl Default for EstConfig {
             disconnected_retry_after_secs: default_retry_after_secs(),
             renewal_window_days: default_renewal_window_days(),
             renewal_retry_after_secs: default_renewal_retry_after(),
+            require_san: None,
         }
     }
 }

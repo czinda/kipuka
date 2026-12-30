@@ -159,6 +159,9 @@ pub struct LabelExtractor {
     pub label: String,
     /// The CA identifier to use for this label.
     pub ca_id: String,
+    /// Whether the CSR must carry a SAN (`[est].require_san = true`).  Server
+    /// wide, so it is set on every label including the default one.
+    pub require_san: bool,
     /// Whether CN matching is required for this label (FDP_ACF.1).
     pub require_cn_match: bool,
     /// Whether the authenticated identity must appear in the CSR SAN (FDP_ACF.1).
@@ -193,6 +196,7 @@ impl LabelExtractor {
     /// transports.
     pub fn enroll_policy(&self) -> crate::auth::enroll_authz::EnrollAuthzPolicy<'_> {
         crate::auth::enroll_authz::EnrollAuthzPolicy {
+            require_san: self.require_san,
             require_cn_match: self.require_cn_match,
             require_san_match: self.require_san_match,
             permitted_dns_names: &self.permitted_dns_names,
@@ -212,7 +216,8 @@ impl LabelExtractor {
     /// policy at all.
     ///
     /// `label_name` is `None`/`Some("")` for the default (unlabeled) endpoint,
-    /// which carries no authorization policy and issues from the default CA.
+    /// which carries no per-label authorization policy and issues from the
+    /// default CA.  The server-wide `[est].require_san` applies to it too.
     ///
     /// # Errors
     ///
@@ -221,6 +226,7 @@ impl LabelExtractor {
     ///   does not exist.
     pub fn resolve(app: &AppState, label_name: Option<&str>) -> Result<Self, KipukaError> {
         let est_config = &app.config.est;
+        let require_san = est_config.require_san == Some(true);
 
         match label_name {
             Some(name) if !name.is_empty() => {
@@ -265,6 +271,7 @@ impl LabelExtractor {
                 Ok(LabelExtractor {
                     label: name.to_string(),
                     ca_id,
+                    require_san,
                     require_cn_match: label_config.require_cn_match,
                     require_san_match: label_config.require_san_match,
                     permitted_dns_names: label_config.permitted_dns_names.clone(),
@@ -277,10 +284,12 @@ impl LabelExtractor {
                 })
             }
             _ => {
-                // Default label — use the default CA.  No per-label policy.
+                // Default label — use the default CA.  No per-label policy;
+                // only the server-wide `require_san`.
                 Ok(LabelExtractor {
                     label: String::new(),
                     ca_id: (*app.default_ca_id).clone(),
+                    require_san,
                     require_cn_match: false,
                     require_san_match: false,
                     permitted_dns_names: Vec::new(),
