@@ -235,3 +235,48 @@ async fn coap_blocking_bridge_persists_issued_certificate_and_audit() {
         "issuance must persist an audit record before returning"
     );
 }
+
+/// Refusals made before the operation starts are audited too, and the record
+/// is present as soon as `handle` returns (issue #23).
+#[tokio::test]
+async fn coap_early_refusals_are_audited() {
+    let mut config = config_with_secure_label();
+    config.est.labels[0].auth_methods = vec![kipuka::config::EstAuthMethod::Otp];
+    config.ocsp.enabled = false;
+    let server = TestServer::start_with_config(config).await;
+    let client_cert = kipuka_coap::dtls::ClientCertInfo::from_der(&server.ca.cert_der).unwrap();
+    let subject = client_cert.subject_dn.clone();
+    let (csr, _key) = common::generate_test_csr("CN=device-a.example.com", "rsa:2048");
+    let handler = std::sync::Arc::new(CoapEstHandler::new(server.state.clone()));
+
+    // No client certificate, then one the label does not accept.
+    for (cert, actor) in [(None, None), (Some(client_cert), Some(subject))] {
+        let (handler, csr) = (handler.clone(), csr.clone());
+        let result = tokio::task::spawn_blocking(move || {
+            handler.handle(
+                EstOperation::SimpleEnroll,
+                Some("secure"),
+                &csr,
+                Some(285),
+                cert.as_ref(),
+            )
+        })
+        .await
+        .unwrap();
+        assert!(
+            matches!(result, Err(kipuka_coap::CoapError::Forbidden(_))),
+            "{result:?}"
+        );
+        let last: (String, Option<String>) =
+            sqlx::query_as("SELECT event_type, actor FROM audit_events ORDER BY id DESC LIMIT 1")
+                .fetch_one(&server.state.db)
+                .await
+                .unwrap();
+        assert_eq!(last, ("enroll.reject".to_string(), actor));
+    }
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_events")
+        .fetch_one(&server.state.db)
+        .await
+        .unwrap();
+    assert_eq!(count, 2, "one record per refusal");
+}

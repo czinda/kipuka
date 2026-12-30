@@ -371,3 +371,37 @@ async fn skg_encrypts_the_key_to_the_requester_when_the_policy_requires_it() {
         "the template placeholder key must have been replaced"
     );
 }
+
+/// Every audit row that is not the admission record, as (type, actor).
+async fn outcomes(h: &Harness) -> Vec<(String, Option<String>)> {
+    sqlx::query_as(
+        "SELECT event_type, actor FROM audit_events \
+         WHERE event_type IN ('enroll.reject', 'admin.action') \
+            OR detail_json LIKE '%key_type=%' ORDER BY id",
+    )
+    .fetch_all(&h.db)
+    .await
+    .unwrap()
+}
+
+/// Issue #23: the outcome is in the audit trail once `handle` returns, and a
+/// generated key is filed under issuance, not the `admin.action` default.
+#[tokio::test]
+async fn skg_success_is_audited_as_issuance() {
+    let h = harness(true).await;
+    dispatch(&h).await.expect("/skg must succeed");
+    let actor = Some(h.client_cert.subject_dn.clone());
+    assert_eq!(outcomes(&h).await, [("cert.issue".to_string(), actor)]);
+}
+
+#[tokio::test]
+async fn skg_refusals_are_audited() {
+    let h = harness(false).await;
+    dispatch(&h).await.expect_err("/skg is disabled");
+    let actor = Some(h.client_cert.subject_dn.clone());
+    assert_eq!(outcomes(&h).await, [("enroll.reject".to_string(), actor)]);
+
+    let h = harness(true).await;
+    dispatch_anonymous(&h).await.expect_err("no certificate");
+    assert_eq!(outcomes(&h).await, [("enroll.reject".to_string(), None)]);
+}

@@ -219,11 +219,11 @@ impl AppState {
             // enroll.reject (an access decision, not a SecurityViolation alarm),
             // matching the HTTP `*_denied` events above.
             "coap_cacerts" | "coap_csrattrs" => crate::audit::AuditEventType::EnrollRequest,
-            "coap_simpleenroll" => crate::audit::AuditEventType::CertIssue,
+            "coap_simpleenroll" | "coap_serverkeygen" => crate::audit::AuditEventType::CertIssue,
             "coap_simplereenroll" => crate::audit::AuditEventType::CertReenroll,
-            "coap_simpleenroll_denied" | "coap_simplereenroll_denied" => {
-                crate::audit::AuditEventType::EnrollReject
-            }
+            "coap_simpleenroll_denied"
+            | "coap_simplereenroll_denied"
+            | "coap_serverkeygen_denied" => crate::audit::AuditEventType::EnrollReject,
             _ => crate::audit::AuditEventType::AdminAction,
         }
     }

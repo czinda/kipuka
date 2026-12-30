@@ -49,6 +49,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CoAP refusals that were never audited now are, as `enroll.reject`: a missing
+  client certificate, a revoked one, a label that forbids mTLS, and every
+  refused server-side key generation. Successful CoAP key generation is audited
+  as `cert.issue` instead of `admin.action`.
+- CoAP audit records are written before the response is sent.
 - Enrollment, approval, retrieval, revocation and profile lookup work against
   Dogtag PKI 11.10, which serves only REST API v2 (`/ca/v2`) and answered 404
   to the `/ca/rest` paths. Older CAs without v2 are still used through

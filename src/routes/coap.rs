@@ -46,6 +46,34 @@ impl kipuka_coap::EstHandler for CoapEstHandler {
         _content_format: Option<u16>,
         client_cert: Option<&ClientCertInfo>,
     ) -> Result<EstResponse, CoapError> {
+        // NIAP FAU_GEN.1: every outcome passes through this one audit point,
+        // including the refusals `dispatch` makes before it reaches an
+        // operation. The transport has no `AppState`, so it cannot do this.
+        let result = self.dispatch(operation, label, payload, client_cert);
+        let event = match &result {
+            Ok(response) => response
+                .audit_event
+                .as_ref()
+                .map(|audit| (audit.event_type.clone(), audit.detail.clone())),
+            Err(error) => coap_denial_audit(operation, error),
+        };
+        if let Some((event_type, detail)) = event {
+            let actor = client_cert.map_or("", |cert| cert.subject_dn.as_str());
+            self.record_audit(&event_type, actor, &detail);
+        }
+        result
+    }
+}
+
+impl CoapEstHandler {
+    /// Run one operation, including the checks that can refuse it.
+    fn dispatch(
+        &self,
+        operation: EstOperation,
+        label: Option<&str>,
+        payload: &[u8],
+        client_cert: Option<&ClientCertInfo>,
+    ) -> Result<EstResponse, CoapError> {
         // Reject unknown names before authentication without selecting a CA twice.
         if let Some(name) = label.filter(|name| !name.is_empty())
             && !self
@@ -95,7 +123,7 @@ impl kipuka_coap::EstHandler for CoapEstHandler {
                     .map_err(|e| CoapError::Internal(e.to_string()))
             })?;
         }
-        let result = match operation {
+        match operation {
             EstOperation::CaCerts => handle_cacerts(label, &self.state),
             EstOperation::SimpleEnroll => {
                 handle_simpleenroll(payload, label, client_cert, &self.state)
@@ -107,63 +135,30 @@ impl kipuka_coap::EstHandler for CoapEstHandler {
             EstOperation::ServerKeygen => {
                 handle_serverkeygen(payload, label, client_cert, &self.state)
             }
-        };
-
-        // NIAP FAU_GEN.1: persist an audit event for every CoAP EST operation,
-        // on success and on authorization denial alike.  The `kipuka-coap`
-        // transport layer has no `AppState` access, so audit persistence must
-        // happen here — the one dispatch point that holds it.  Previously CoAP
-        // events were only logged by the server loop and never written to the
-        // `audit_events` table, leaving the entire transport un-audited.
-        let actor = client_cert
-            .map(|c| c.subject_dn.clone())
-            .unwrap_or_default();
-        match &result {
-            Ok(resp) => {
-                if let Some(audit) = resp.audit_event.as_ref() {
-                    self.spawn_audit(audit.event_type.clone(), actor, audit.detail.clone());
-                }
-            }
-            Err(err) => {
-                if let Some((event_type, detail)) = coap_denial_audit(operation, err) {
-                    self.spawn_audit(event_type, actor, detail);
-                }
-            }
         }
-
-        result
     }
-}
 
-impl CoapEstHandler {
-    /// Persist a CoAP EST audit event (NIAP FAU_GEN.1) from the synchronous
-    /// [`kipuka_coap::EstHandler`] context.
+    /// Persist an audit event (NIAP FAU_GEN.1) and wait for the write, so the
+    /// response is not sent while its record is still in flight.
     ///
-    /// `record_audit_event*` is async but the trait method is synchronous, so
-    /// the write is spawned onto the current Tokio runtime (the CoAP server
-    /// loop that invoked us).  When an authenticated DTLS identity is present it
-    /// is recorded as the actor, so the FAU_SAR.1 review filter is populated.
-    fn spawn_audit(&self, event_type: String, actor: String, detail: String) {
-        let state = Arc::clone(&self.state);
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle) => {
-                handle.spawn(async move {
-                    if actor.is_empty() {
-                        state.record_audit_event(&event_type, &detail).await;
-                    } else {
-                        state
-                            .record_audit_event_with_actor(&event_type, &actor, &detail)
-                            .await;
-                    }
-                });
+    /// A failed write is logged and, under the `halt` overflow policy, stops
+    /// further admissions, as on the HTTP path. It does not replace the
+    /// response: an issued certificate already has the audit record that
+    /// `persist_certificate` requires, and a generated key would be lost.
+    fn record_audit(&self, event_type: &str, actor: &str, detail: &str) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            tracing::error!(%event_type, "no Tokio runtime; CoAP audit event dropped");
+            return;
+        };
+        runtime.block_on(async {
+            if actor.is_empty() {
+                self.state.record_audit_event(event_type, detail).await;
+            } else {
+                self.state
+                    .record_audit_event_with_actor(event_type, actor, detail)
+                    .await;
             }
-            Err(_) => {
-                tracing::warn!(
-                    %event_type,
-                    "no Tokio runtime available; CoAP audit event dropped"
-                );
-            }
-        }
+        });
     }
 }
 
@@ -173,7 +168,7 @@ impl CoapEstHandler {
 ///
 /// Two failure classes produce an `*_denied` audit event, matching the HTTP
 /// taxonomy:
-/// - `Forbidden` — an authorization denial (the requester is not permitted to
+/// - `Forbidden` / `Unauthorized` — an authorization denial (the requester is not permitted to
 ///   enroll the requested identity).
 /// - `InvalidMessage` — a rejected client CSR (empty payload, or a bad
 ///   proof-of-possession / undersized key / disallowed algorithm classified by
@@ -186,12 +181,13 @@ fn coap_denial_audit(operation: EstOperation, err: &CoapError) -> Option<(String
     let event_type = match operation {
         EstOperation::SimpleEnroll => "coap_simpleenroll_denied",
         EstOperation::SimpleReenroll => "coap_simplereenroll_denied",
-        _ => return None,
+        EstOperation::ServerKeygen => "coap_serverkeygen_denied",
+        EstOperation::CaCerts | EstOperation::CsrAttrs => return None,
     };
     match err {
-        CoapError::Forbidden(msg) | CoapError::InvalidMessage(msg) => {
-            Some((event_type.to_string(), msg.clone()))
-        }
+        CoapError::Forbidden(msg)
+        | CoapError::Unauthorized(msg)
+        | CoapError::InvalidMessage(msg) => Some((event_type.to_string(), msg.clone())),
         _ => None,
     }
 }

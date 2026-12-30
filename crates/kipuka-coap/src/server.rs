@@ -1307,6 +1307,10 @@ pub struct EstResponse {
 pub trait EstHandler: Send + Sync + 'static {
     /// Processes an EST operation and returns the response.
     ///
+    /// The server calls this inside `spawn_blocking`, so an implementation may
+    /// wait on the current Tokio runtime. Calling it from a runtime thread can
+    /// panic in `Handle::block_on`; tests must use `spawn_blocking` too.
+    ///
     /// # Arguments
     ///
     /// * `operation` - The EST operation being requested.
