@@ -6,6 +6,9 @@ is established by unit tests, algorithm names, source checks or this documentati
 Deployment controls and independent interoperability evidence remain necessary.
 
 * RFC 9148 specifies EST over CoAP/DTLS. RFC 9483 is the Lightweight CMP Profile.
+* CMP name restrictions are opt-in. With `[cmp]` enabled and none of
+  `require_cn_match`, `require_san_match` or the `permitted_*` lists set, any
+  trusted signer or MAC secret holder can enroll for any name.
 * RFC 8739 specifies the ACME STAR extension. Kipuka's custom EST renewal routes
   are not the ACME protocol and must not be represented as RFC 8739 conformance.
 * RFC 8295 specifies EST extensions for PAL packages. Custom CMS-wrapped EST

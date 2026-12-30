@@ -26,6 +26,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `[dogtag] agent_key_file` accepts a `pkcs11:` URI. These Dogtag connections
   use rustls and trust only `ca_cert_file`.
 
+### Removed
+
+- The audit file-rotation task and `[audit]` `log_path`, `rotation_policy`,
+  `max_file_size`, `retention_count` and `rotation_check_interval_secs`. kipuka
+  never wrote an audit file; the task renamed and deleted files beginning with
+  `audit.log` in `/var/log/kipuka` that other programs had written, and could
+  not be turned off. **Setting any of these keys, even to its old default, is
+  now a startup error naming the key.**
+
+### Security
+
+- CMP enrollment (`ir`, `cr`, `kur`) can restrict which names a requester gets:
+  `[cmp]` accepts `require_cn_match`, `require_san_match`,
+  `permitted_dns_names`, `permitted_ip_addresses` and `permitted_emails`, and
+  `[est].require_san` now covers CMP. Refusals return 403 and are audited as
+  `enroll.reject`. The controls are off by default; kipuka warns at startup
+  when `[cmp]` is enabled without any.
+- The identity of a signed CMP request comes from its verified signer
+  certificate, in authorization and in the audit trail, not from the `sender`
+  field the client fills in.
+
 ### Fixed
 
 - Enrollment, approval, retrieval, revocation and profile lookup work against

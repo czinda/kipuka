@@ -288,8 +288,15 @@ impl Config {
         }
 
         // ── CMP ─────────────────────────────────────────────────────────────
-        if let Some(ref cmp) = self.cmp {
-            let _ = cmp; // No validation needed yet beyond serde
+        if let Some(ref cmp) = self.cmp
+            && cmp.enabled
+            && cmp.enroll_policy(false).is_noop()
+        {
+            tracing::warn!(
+                "[cmp] is enabled with no name restrictions: any trusted signer or MAC \
+                 secret holder can request a certificate for any name. Set \
+                 require_cn_match, require_san_match or a permitted_* list"
+            );
         }
 
         // ── Dogtag ───────────────────────────────────────────────────────

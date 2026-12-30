@@ -198,7 +198,8 @@ impl AppState {
             | "serverkeygen_denied"
             | "cms_simpleenroll_denied"
             | "cms_simplereenroll_denied"
-            | "cms_serverkeygen_denied" => crate::audit::AuditEventType::EnrollReject,
+            | "cms_serverkeygen_denied"
+            | "cmp_denied" => crate::audit::AuditEventType::EnrollReject,
             "otp_generated" => crate::audit::AuditEventType::OtpCreate,
             "otp_revoked" => crate::audit::AuditEventType::OtpRevoke,
             "otp_auth_failure" => crate::audit::AuditEventType::AuthFailure,
