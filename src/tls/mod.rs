@@ -48,11 +48,29 @@ mod client_verifier;
 /// TLS server key is backed by the HSM — all handshake signatures are
 /// performed via PKCS#11 `C_Sign` and the private key never leaves the
 /// HSM boundary.
+///
+/// Client certificates get the default subjectAltName rule; see
+/// [`build_tls_acceptor_with`].
 pub fn build_tls_acceptor(
     config: &TlsConfig,
     hsm: Option<&Arc<kipuka_hsm::HsmContext>>,
 ) -> Result<TlsAcceptor, KipukaError> {
-    let server_config = build_server_config(config, hsm)?;
+    build_tls_acceptor_with(config, hsm, None)
+}
+
+/// [`build_tls_acceptor`] with `[est].require_san` applied to client
+/// certificates.
+///
+/// - `None` — a client certificate needs a subjectAltName only when its
+///   chain contains ML-DSA.
+/// - `Some(true)` — every client certificate needs one.
+/// - `Some(false)` — none does.
+pub fn build_tls_acceptor_with(
+    config: &TlsConfig,
+    hsm: Option<&Arc<kipuka_hsm::HsmContext>>,
+    require_client_san: Option<bool>,
+) -> Result<TlsAcceptor, KipukaError> {
+    let server_config = build_server_config(config, hsm, require_client_san)?;
     Ok(TlsAcceptor::from(Arc::new(server_config)))
 }
 
@@ -73,6 +91,7 @@ pub fn admin_listener_config(est: &TlsConfig, admin: &crate::config::AdminConfig
 fn build_server_config(
     config: &TlsConfig,
     hsm: Option<&Arc<kipuka_hsm::HsmContext>>,
+    require_client_san: Option<bool>,
 ) -> Result<rustls::ServerConfig, KipukaError> {
     let cert_chain = load_cert_chain(&config.cert_file)?;
 
@@ -105,15 +124,19 @@ fn build_server_config(
     };
 
     // ── Build the authenticated builder (with or without client auth) ────
+    let client_verifier = |required| {
+        let roots = load_cert_chain(&config.ca_file)?;
+        let verifier = client_verifier::SyntaClientCertVerifier::new(
+            &roots,
+            required,
+            pqc.as_ref(),
+            require_client_san,
+        )?;
+        Ok::<_, KipukaError>(Arc::new(verifier))
+    };
     let with_client_auth = match config.client_auth {
-        ClientAuthMode::Required => {
-            let client_verifier = build_client_verifier(&config.ca_file, pqc.as_ref())?;
-            builder.with_client_cert_verifier(client_verifier)
-        }
-        ClientAuthMode::Optional => {
-            let client_verifier = build_optional_client_verifier(&config.ca_file, pqc.as_ref())?;
-            builder.with_client_cert_verifier(client_verifier)
-        }
+        ClientAuthMode::Required => builder.with_client_cert_verifier(client_verifier(true)?),
+        ClientAuthMode::Optional => builder.with_client_cert_verifier(client_verifier(false)?),
         ClientAuthMode::None => builder.with_no_client_auth(),
     };
 
@@ -196,27 +219,6 @@ fn load_private_key(path: &str) -> Result<PrivateKeyDer<'static>, KipukaError> {
         .ok_or_else(|| KipukaError::Tls(format!("no private key found in '{path}'")))?;
 
     Ok(key)
-}
-
-/// Build a client certificate verifier that requires a valid certificate.
-fn build_client_verifier(
-    ca_file: &str,
-    provider: Option<&Arc<rustls::crypto::CryptoProvider>>,
-) -> Result<Arc<dyn rustls::server::danger::ClientCertVerifier>, KipukaError> {
-    let roots = load_cert_chain(ca_file)?;
-    let verifier = client_verifier::SyntaClientCertVerifier::new(&roots, true, provider)?;
-    Ok(Arc::new(verifier))
-}
-
-/// Build a client certificate verifier that accepts but does not require
-/// a valid certificate (optional mTLS).
-fn build_optional_client_verifier(
-    ca_file: &str,
-    provider: Option<&Arc<rustls::crypto::CryptoProvider>>,
-) -> Result<Arc<dyn rustls::server::danger::ClientCertVerifier>, KipukaError> {
-    let roots = load_cert_chain(ca_file)?;
-    let verifier = client_verifier::SyntaClientCertVerifier::new(&roots, false, provider)?;
-    Ok(Arc::new(verifier))
 }
 
 /// Map config protocol version strings to rustls `SupportedProtocolVersion`.

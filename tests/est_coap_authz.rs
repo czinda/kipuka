@@ -87,6 +87,65 @@ async fn coap_simpleenroll_denied_by_label_policy() {
     );
 }
 
+/// One CoAP simple enroll of a CSR with no subjectAltName, as an
+/// authenticated DTLS client, on the default label and on `secure`.
+async fn enroll_without_a_san(
+    require_san: Option<bool>,
+) -> Vec<Result<kipuka_coap::server::EstResponse, kipuka_coap::CoapError>> {
+    let mut config = config_with_secure_label();
+    config.est.labels[0].require_cn_match = false;
+    config.est.require_san = require_san;
+    config.ocsp.enabled = false;
+    let server = TestServer::start_with_config(config).await;
+    let client_cert = kipuka_coap::dtls::ClientCertInfo::from_der(&server.ca.cert_der).unwrap();
+    let (csr, _key) = common::generate_test_csr("CN=device-a.example.com", "rsa:2048");
+    let handler = CoapEstHandler::new(server.state.clone());
+    tokio::task::spawn_blocking(move || {
+        [None, Some("secure")]
+            .into_iter()
+            .map(|label| {
+                handler.handle(
+                    EstOperation::SimpleEnroll,
+                    label,
+                    &csr,
+                    Some(285),
+                    Some(&client_cert),
+                )
+            })
+            .collect()
+    })
+    .await
+    .unwrap()
+}
+
+/// `[est] require_san = true` reaches every label, the default one included,
+/// and every transport: a CSR with no subjectAltName is 4.03 Forbidden.
+#[tokio::test]
+async fn coap_simpleenroll_without_a_san_is_denied_when_require_san_is_set() {
+    for result in enroll_without_a_san(Some(true)).await {
+        assert!(
+            matches!(
+                &result,
+                Err(kipuka_coap::CoapError::Forbidden(reason)) if reason.contains("subjectAltName")
+            ),
+            "expected 4.03 Forbidden naming the SAN, got {result:?}"
+        );
+    }
+}
+
+/// Unset or `false`, the same request is not refused for its missing SAN.
+#[tokio::test]
+async fn coap_simpleenroll_without_a_san_is_not_denied_otherwise() {
+    for require_san in [None, Some(false)] {
+        for result in enroll_without_a_san(require_san).await {
+            assert!(
+                !format!("{result:?}").contains("subjectAltName"),
+                "require_san = {require_san:?}: {result:?}"
+            );
+        }
+    }
+}
+
 /// An unknown label is a routing/addressing failure (4.04 Not Found), kept
 /// distinct from an authorization denial (4.03 Forbidden).
 #[tokio::test]

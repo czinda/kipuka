@@ -11,7 +11,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `[tls] pqc_only`: post-quantum-only mode for the EST and admin listeners and
   the Dogtag client (TLS 1.3, `X25519MLKEM768`, ML-DSA certificates, OpenSSL
-  3.5 or later, no fallback). Off by default.
+  3.5 or later, no fallback). Off by default. ML-DSA certificates are required,
+  not just accepted: the server certificate chain, client certificate chains,
+  the Dogtag server's chain, the Dogtag agent certificate chain and every
+  handshake signature must be ML-DSA, keys and issuer signatures both. A
+  classical certificate anywhere in a presented chain is refused, at startup
+  for kipuka's own certificates. The key exchange stays hybrid.
+- `[est] require_san`: whether a CSR and a TLS client certificate must carry a
+  subjectAltName. Unset by default, which changes nothing: a CSR needs no SAN
+  and only ML-DSA client certificates need one. `true` requires a SAN on both,
+  `false` on neither. Independent of `require_san_match`, which still needs the
+  identity in a SAN.
 - ML-DSA-44/65/87 TLS server keys on a PKCS#11 token.
 - `[dogtag] agent_key_file` accepts a `pkcs11:` URI. These Dogtag connections
   use rustls and trust only `ca_cert_file`.

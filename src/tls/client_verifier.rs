@@ -13,7 +13,8 @@ use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::{CertificateError, DigitallySignedStruct, DistinguishedName, Error, SignatureScheme};
 use synta_certificate::{Certificate, OpensslSignatureVerifier, oids};
 use synta_x509_verification::{
-    OwnedStore, RevocationChecks, ops::VerificationCertificate, policy::PolicyDefinition,
+    ExtensionValidator, OwnedStore, RevocationChecks, ops::VerificationCertificate,
+    policy::PolicyDefinition,
 };
 
 use crate::error::KipukaError;
@@ -24,6 +25,9 @@ pub(super) struct SyntaClientCertVerifier {
     classical: Arc<dyn ClientCertVerifier>,
     /// `[tls].pqc_only`: refuse classical certificates and signatures.
     ml_dsa_only: bool,
+    /// `[est].require_san`. Unset, only the PQ-aware policy asks for a
+    /// subjectAltName; `true` asks every client for one and `false` none.
+    require_san: Option<bool>,
 }
 
 impl std::fmt::Debug for SyntaClientCertVerifier {
@@ -32,6 +36,7 @@ impl std::fmt::Debug for SyntaClientCertVerifier {
             .field("required", &self.client_auth_mandatory())
             .field("trust_anchors", &self.store.len())
             .field("ml_dsa_only", &self.ml_dsa_only)
+            .field("require_san", &self.require_san)
             .finish()
     }
 }
@@ -43,6 +48,7 @@ impl SyntaClientCertVerifier {
         roots: &[CertificateDer<'_>],
         required: bool,
         provider: Option<&Arc<rustls::crypto::CryptoProvider>>,
+        require_san: Option<bool>,
     ) -> Result<Self, KipukaError> {
         let store = OwnedStore::try_new(roots.iter().map(|der| der.as_ref()))
             .map_err(|e| KipukaError::Tls(format!("client trust store: {e}")))?;
@@ -72,6 +78,7 @@ impl SyntaClientCertVerifier {
             store,
             classical,
             ml_dsa_only: provider.is_some(),
+            require_san,
         })
     }
 }
@@ -97,6 +104,16 @@ impl ClientCertVerifier for SyntaClientCertVerifier {
                 Error::General(format!("tls.pqc_only refuses the client certificate: {e}"))
             })?;
         }
+        let parse_error = |_| Error::InvalidCertificate(CertificateError::BadEncoding);
+        if self.require_san == Some(true) {
+            let leaf = Certificate::from_der(end_entity.as_ref()).map_err(parse_error)?;
+            if leaf.subject_alt_names().is_empty() {
+                return Err(Error::General(
+                    "est.require_san refuses the client certificate: it has no subjectAltName"
+                        .into(),
+                ));
+            }
+        }
         // Do not tighten the established classical policy (for example, WebPKI
         // accepts clients without an AKI), or bypass a validation rejection.
         // Only an unsupported signature algorithm enters the PQ-aware policy.
@@ -110,7 +127,6 @@ impl ClientCertVerifier for SyntaClientCertVerifier {
             )) => {}
             result => return result,
         }
-        let parse_error = |_| Error::InvalidCertificate(CertificateError::BadEncoding);
         let leaf = Certificate::from_der(end_entity.as_ref()).map_err(parse_error)?;
         let leaf = VerificationCertificate::new(leaf, end_entity.as_ref());
         let intermediates = intermediates
@@ -123,7 +139,22 @@ impl ClientCertVerifier for SyntaClientCertVerifier {
             .collect::<Result<Vec<_>, _>>()?;
         let validation_time = i64::try_from(now.as_secs())
             .map_err(|_| Error::General("TLS validation time out of range".into()))?;
-        let policy = PolicyDefinition::new_client_pq(OpensslSignatureVerifier, validation_time);
+        let mut policy = PolicyDefinition::new_client_pq(OpensslSignatureVerifier, validation_time);
+        if self.require_san == Some(false) {
+            // The CA/Browser Forum leaf rules demand a subjectAltName. Keep
+            // their checks on one that is present, without demanding it.
+            let san = &mut policy.ee_extension_policy.subject_alt_name;
+            if let ExtensionValidator::Present {
+                criticality,
+                validator,
+            } = std::mem::replace(san, ExtensionValidator::NotPresent)
+            {
+                *san = ExtensionValidator::MaybePresent {
+                    criticality,
+                    validator,
+                };
+            }
+        }
         self.store
             .verify(&leaf, &intermediates, &policy, RevocationChecks::default())
             .map_err(|e| Error::General(format!("client certificate validation failed: {e}")))?;

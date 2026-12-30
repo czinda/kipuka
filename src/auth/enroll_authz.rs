@@ -7,7 +7,12 @@
 //! subject/SAN names `device-b.example.com` and receive a valid certificate for
 //! an identity it was never authorized to hold.  This module closes that gap.
 //!
-//! Two independent controls, both driven by the per-label configuration:
+//! One server-wide control, `[est].require_san`: the CSR MUST carry a Subject
+//! Alternative Name.  It looks at the CSR alone and applies to every label,
+//! the default one included.
+//!
+//! Two further independent controls, both driven by the per-label
+//! configuration:
 //!
 //! 1. **Identity binding** (`require_cn_match`, `require_san_match`) — the
 //!    authenticated identity MUST appear in the CSR, either as the subject
@@ -39,6 +44,10 @@ use super::name_match::{matches_domain, matches_email, matches_ip};
 /// single enrollment request; no allocation.
 #[derive(Debug, Clone, Copy)]
 pub struct EnrollAuthzPolicy<'a> {
+    /// Require the CSR to carry a Subject Alternative Name, of any type and
+    /// value (`[est].require_san = true`).  Unlike the two controls below it
+    /// needs no authenticated identity.
+    pub require_san: bool,
     /// Require the CSR subject Common Name to equal the authenticated identity
     /// (case-insensitive).  FDP_ACF.1 identity binding.
     pub require_cn_match: bool,
@@ -59,7 +68,8 @@ pub struct EnrollAuthzPolicy<'a> {
 impl EnrollAuthzPolicy<'_> {
     /// `true` when the policy enforces nothing (all controls off/empty).
     pub fn is_noop(&self) -> bool {
-        !self.require_cn_match
+        !self.require_san
+            && !self.require_cn_match
             && !self.require_san_match
             && self.permitted_dns_names.is_empty()
             && self.permitted_ip_addresses.is_empty()
@@ -97,6 +107,12 @@ fn check_names(
     identity: &str,
     policy: &EnrollAuthzPolicy,
 ) -> Result<(), String> {
+    // ── SAN presence ([est].require_san) ───────────────────────────────────
+    // Independent of who is asking, so it comes before the identity checks.
+    if policy.require_san && sans.is_empty() {
+        return Err("require_san is set but the CSR carries no subjectAltName".to_string());
+    }
+
     // ── Identity binding (FDP_ACF.1) ───────────────────────────────────────
     // An identity-binding policy is meaningless without an authenticated
     // identity.  With an empty identity, an empty CSR Common Name would
@@ -293,6 +309,7 @@ mod tests {
 
     fn empty_policy() -> EnrollAuthzPolicy<'static> {
         EnrollAuthzPolicy {
+            require_san: false,
             require_cn_match: false,
             require_san_match: false,
             permitted_dns_names: &[],
@@ -307,6 +324,25 @@ mod tests {
         assert!(policy.is_noop());
         let sans = [dns("device-a.example.com")];
         assert!(check_names(Some("device-b.example.com"), &sans, "someone-else", &policy).is_ok());
+    }
+
+    #[test]
+    fn require_san_rejects_a_request_with_no_san() {
+        let policy = EnrollAuthzPolicy {
+            require_san: true,
+            ..empty_policy()
+        };
+        assert!(!policy.is_noop());
+        let reason = check_names(Some("device-a.example.com"), &[], "id", &policy).unwrap_err();
+        assert!(reason.contains("subjectAltName"), "{reason}");
+        // Presence is all it asks: any SAN type, no identity, no match.
+        for san in [
+            dns("other.example.com"),
+            ipv4(10, 0, 0, 1),
+            email("a@b.test"),
+        ] {
+            assert!(check_names(None, &[san], "", &policy).is_ok());
+        }
     }
 
     #[test]

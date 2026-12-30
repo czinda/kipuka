@@ -98,9 +98,22 @@ pub struct TlsConfig {
     ///
     /// When `true`, the EST and admin listeners and the Dogtag client use
     /// OpenSSL (3.5 or later) instead of `ring`, offer TLS 1.3 only with the
-    /// hybrid `X25519MLKEM768` key exchange, and accept ML-DSA certificates.
+    /// hybrid `X25519MLKEM768` key exchange, and require ML-DSA certificates.
     /// `min_protocol` is raised to 1.3; `max_protocol = "1.2"` is an error.
     /// There is no fallback: if the group is unavailable, startup fails.
+    ///
+    /// "Require" covers every certificate a peer presents — its public key
+    /// and the signature of its issuer — and the handshake signature:
+    ///
+    /// - `cert_file` must hold only ML-DSA certificates, or startup fails.
+    /// - A client certificate chain or handshake signature that is not
+    ///   ML-DSA is refused.
+    /// - The Dogtag clients refuse a server whose chain or handshake
+    ///   signature is not ML-DSA, and will not present an agent certificate
+    ///   chain that is not ML-DSA.
+    ///
+    /// Trust anchors are not presented and so not inspected; a chain that
+    /// passes can only end at an ML-DSA anchor.
     #[serde(default)]
     pub pqc_only: bool,
 
