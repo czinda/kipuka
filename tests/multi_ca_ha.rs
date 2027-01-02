@@ -24,7 +24,18 @@ async fn health_worker_detects_key_loss_and_recovery() {
     let mut cas = indexmap::IndexMap::new();
     cas.insert("primary".into(), Arc::new(ca.to_ca_state("primary")));
     cas.insert("secondary".into(), Arc::new(ca.to_ca_state("secondary")));
-    let manager = kipuka::ha::build_manager(Arc::new(config), Arc::new(cas), None).unwrap();
+    let (db, db_kind) = kipuka::db::init_pool(&config.database, "sqlite::memory:")
+        .await
+        .unwrap();
+    kipuka::db::run_migrations(&db, db_kind).await.unwrap();
+    let manager = kipuka::ha::build_manager(
+        Arc::new(config),
+        Arc::new(cas),
+        None,
+        db.clone(),
+        Arc::new(kipuka::audit::AuditState::new()),
+    )
+    .unwrap();
     let worker = manager.start().await;
     assert_eq!(manager.pool().select().unwrap().id.0, "primary");
     let hidden_key = dir.path().join("primary.unavailable");
@@ -56,4 +67,18 @@ async fn health_worker_detects_key_loss_and_recovery() {
         .await
         .unwrap()
         .unwrap();
+
+    // FAU_GEN.1: each transition is audited once, not once per probe.
+    let changes: Vec<String> = sqlx::query_scalar(
+        "SELECT detail_json FROM audit_events \
+         WHERE event_type = 'ca.health-change' ORDER BY id",
+    )
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    assert!(changes.iter().all(|c| c.contains(r#""ca_id":"primary""#)));
+    assert!(changes[0].contains("from=Healthy"), "{changes:?}");
+    assert!(changes[0].contains("reason="), "{changes:?}");
+    assert!(changes[1].contains("to=Healthy"), "{changes:?}");
 }

@@ -649,6 +649,11 @@ pub async fn post_cmp(
         .and_then(|alg| synta::ToDer::to_der(alg).ok())
         .unwrap_or_default();
 
+    let auth_method = match &cmp_req.protection {
+        CmpProtectionType::Signature { .. } => "CmpSignature",
+        CmpProtectionType::Mac { .. } => "CmpMac",
+    };
+
     // The identity the protection proves. A signed message's `sender` is only
     // a claim by the client, so the identity comes from the signer certificate.
     let identity = match &cmp_req.protection {
@@ -797,6 +802,8 @@ pub async fn post_cmp(
             secret_entry.reference.clone()
         }
     };
+
+    state.record_auth_success(&identity, auth_method).await;
 
     // Determine the expected response type.
     let response_type = cmp_req.message_type.expected_response().ok_or_else(|| {
@@ -1273,8 +1280,11 @@ async fn process_revocation_request(
 
         // Update the certificate status to 'revoked' in the database.
         let rows = sqlx::query(crate::db::pg_sql(
-            "UPDATE certificates SET status = 'revoked' WHERE serial = ?",
+            "UPDATE certificates SET status = 'revoked', \
+                    revocation_time = COALESCE(revocation_time, ?) \
+             WHERE serial = ?",
         ))
+        .bind(crate::timestamp::seconds(time::OffsetDateTime::now_utc()))
         .bind(&serial_hex)
         .execute(&state.db)
         .await

@@ -33,6 +33,8 @@ use tracing::{debug, warn};
 
 use super::failure_tracker::LockoutStatus;
 use super::{AuthMethod, AuthResult};
+use crate::audit::{AuditEvent, AuditEventType};
+use crate::error::KipukaError;
 use crate::state::AppState;
 
 /// Attempt to extract and validate HTTP Basic (OTP) credentials.
@@ -109,9 +111,17 @@ pub async fn try_extract_otp(
 
     // Validate OTP against the configured store.
     match validate_otp(app, &entity_id, &otp_value).await {
-        Ok(()) => {
+        Ok(otp_id) => {
             // OTP is valid and has been consumed.  Clear any failure state.
             app.failure_tracker.record_success(&entity_id);
+            crate::audit::record(
+                &app.db,
+                &app.audit,
+                AuditEvent::new(AuditEventType::OtpUse)
+                    .with_operator(&entity_id)
+                    .with_detail(format!("entity_id={entity_id}, otp_id={otp_id}")),
+            )
+            .await;
             Some(Ok(AuthResult {
                 identity: entity_id,
                 method: AuthMethod::Otp,
@@ -235,9 +245,15 @@ struct OtpValidationRow {
 ///    to consume the token — preventing TOCTOU races.
 /// 5. If no match: return error.
 ///
+/// Returns the id of the consumed token.
+///
 /// RHELBU-3536 R8: timing-safe comparison.
 /// RHELBU-3536 R9: OTP tokens are single-use by default.
-async fn validate_otp(app: &Arc<AppState>, entity_id: &str, otp_value: &str) -> Result<(), String> {
+async fn validate_otp(
+    app: &Arc<AppState>,
+    entity_id: &str,
+    otp_value: &str,
+) -> Result<i64, String> {
     // Check that OTP authentication is enabled.
     let otp_config = &app.config.otp;
     if !otp_config.enabled {
@@ -304,5 +320,51 @@ async fn validate_otp(app: &Arc<AppState>, entity_id: &str, otp_value: &str) -> 
         "OTP validated and consumed"
     );
 
-    Ok(())
+    Ok(row.id)
+}
+
+/// Delete tokens whose TTL has passed and return how many were removed.
+///
+/// A token that could still have been used is audited as `otp.expire`, in the
+/// same transaction as its deletion: the event is neither lost nor, when
+/// several servers share the database, recorded twice. Tokens that were already
+/// used up or revoked have their own events and are removed without another.
+pub async fn purge_expired(app: &AppState) -> Result<u64, KipukaError> {
+    let now = crate::timestamp::millis(time::OffsetDateTime::now_utc());
+    let expired: Vec<(i64, String)> = sqlx::query_as(crate::db::pg_sql(
+        "SELECT id, entity_id FROM otp_tokens \
+         WHERE expires_at < ? AND revoked = ? AND current_uses < max_uses",
+    ))
+    .bind(&now)
+    .bind(false)
+    .fetch_all(&app.db)
+    .await?;
+
+    let mut removed = 0;
+    for (id, entity_id) in expired {
+        let mut tx = crate::db::begin_write(&app.db, app.db_kind).await?;
+        let deleted = sqlx::query(crate::db::pg_sql("DELETE FROM otp_tokens WHERE id = ?"))
+            .bind(id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        if deleted > 0 {
+            let event = AuditEvent::new(AuditEventType::OtpExpire)
+                .with_detail(format!("entity_id={entity_id}, otp_id={id}"));
+            crate::audit::record_in_transaction(&mut tx, &app.audit, &event).await?;
+        }
+        tx.commit().await?;
+        removed += deleted;
+    }
+
+    let spent = sqlx::query(crate::db::pg_sql(
+        "DELETE FROM otp_tokens \
+         WHERE expires_at < ? AND (revoked = ? OR current_uses >= max_uses)",
+    ))
+    .bind(&now)
+    .bind(true)
+    .execute(&app.db)
+    .await?
+    .rows_affected();
+    Ok(removed + spent)
 }

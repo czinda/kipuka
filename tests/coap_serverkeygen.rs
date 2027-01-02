@@ -391,7 +391,13 @@ async fn skg_success_is_audited_as_issuance() {
     let h = harness(true).await;
     dispatch(&h).await.expect("/skg must succeed");
     let actor = Some(h.client_cert.subject_dn.clone());
-    assert_eq!(outcomes(&h).await, [("cert.issue".to_string(), actor)]);
+    assert_eq!(
+        outcomes(&h).await,
+        [
+            ("key.generate".to_string(), actor.clone()),
+            ("cert.issue".to_string(), actor)
+        ]
+    );
 }
 
 #[tokio::test]

@@ -118,6 +118,9 @@ impl CoapEstHandler {
                     .await
                     .map_err(CoapError::Forbidden)?;
                 self.state
+                    .record_auth_success(&cert.subject_dn, "Dtls")
+                    .await;
+                self.state
                     .admit_enrollment(&cert.subject_dn, "coap")
                     .await
                     .map_err(|e| CoapError::Internal(e.to_string()))
@@ -456,10 +459,12 @@ fn handle_serverkeygen(
     crate::routes::serverkeygen::reject_local_kem_key_type(&key_type)
         .map_err(|e| CoapError::InvalidMessage(e.to_string()))?;
 
-    let keygen_config = crate::routes::serverkeygen::keygen_config(state);
-    let keygen_result =
-        crate::ca::keygen::generate_key_pair(&key_type, &keygen_config, state.hsm.as_deref())
-            .map_err(|e| CoapError::Internal(format!("key generation failed: {e}")))?;
+    let keygen_result = tokio::runtime::Handle::try_current()
+        .map_err(|_| CoapError::Internal("CoAP runtime unavailable".into()))?
+        .block_on(crate::routes::serverkeygen::generate_subscriber_key(
+            state, &ca_id, identity, &key_type,
+        ))
+        .map_err(|e| CoapError::Internal(format!("key generation failed: {e}")))?;
 
     // A refusal from `build_keygen_csr` is caused by the client's template, so
     // it is a 4.00, not the 5.00 that `CoapError::Internal` renders.

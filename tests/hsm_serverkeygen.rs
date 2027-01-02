@@ -67,6 +67,10 @@ fn assert_key_is_coherent(generated: &kipuka_hsm::subscriber::SubscriberKey) {
         key.public_eq(&spki),
         "the exported private key and the reported SPKI must be the same key pair"
     );
+    assert!(
+        generated.token_key_destroyed,
+        "the token must destroy its copy of the key"
+    );
 }
 
 #[test]

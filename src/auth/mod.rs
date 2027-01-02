@@ -136,6 +136,15 @@ pub enum AuthPolicy {
 /// On failure, returns an appropriate HTTP 401/403 response.
 pub struct EstAuth(pub AuthResult);
 
+impl EstAuth {
+    /// Audit an accepted credential (FAU_GEN.1) and hand it to the handler.
+    async fn accept(auth: AuthResult, app: &AppState) -> Self {
+        app.record_auth_success(&auth.identity, &format!("{:?}", auth.method))
+            .await;
+        Self(auth)
+    }
+}
+
 impl<S> FromRequestParts<S> for EstAuth
 where
     S: Send + Sync,
@@ -164,7 +173,7 @@ where
             || permits(crate::config::EstAuthMethod::Certificate))
             && let Some(auth) = mtls::try_extract_mtls(parts, &app).await
         {
-            return Ok(EstAuth(auth));
+            return Ok(EstAuth::accept(auth, &app).await);
         }
 
         // Try HTTP Basic (OTP) authentication.
@@ -172,7 +181,7 @@ where
             && let Some(result) = otp::try_extract_otp(parts, &app).await
         {
             match result {
-                Ok(auth) => return Ok(EstAuth(auth)),
+                Ok(auth) => return Ok(EstAuth::accept(auth, &app).await),
                 Err(e) => return Err(e),
             }
         }
@@ -182,7 +191,7 @@ where
             && let Some(result) = gssapi::try_extract_gssapi(parts, &app).await
         {
             match result {
-                Ok(auth) => return Ok(EstAuth(auth)),
+                Ok(auth) => return Ok(EstAuth::accept(auth, &app).await),
                 Err(e) => return Err(e),
             }
         }
@@ -197,6 +206,8 @@ where
 /// Used on endpoints like `/cacerts` and `/csrattrs` that do not require
 /// authentication per RFC 7030 §4.1 and §4.5.  If credentials are
 /// present they are validated; if absent, an anonymous result is returned.
+/// Nothing is granted on the strength of the credential, so no `auth.success`
+/// is audited and a public GET cannot reset the FAU_ARP.1 alarm counter.
 pub struct OptionalAuth(pub AuthResult);
 
 impl<S> FromRequestParts<S> for OptionalAuth

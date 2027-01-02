@@ -152,6 +152,7 @@ pub async fn post_cms_simpleenroll(
     // Extract the signer identity for authorization decisions.
     let auth_result = cms_auth::extract_signer_identity(&cms_result)?;
     let identity = &auth_result.identity;
+    state.record_auth_success(identity, "Cms").await;
     state.admit_enrollment(identity, "cms_est").await?;
 
     tracing::info!(
@@ -289,6 +290,7 @@ pub async fn post_cms_simplereenroll(
         .map_err(KipukaError::Auth)?;
     let auth_result = cms_auth::extract_signer_identity(&cms_result)?;
     let identity = &auth_result.identity;
+    state.record_auth_success(identity, "Cms").await;
     state.admit_enrollment(identity, "cms_est").await?;
 
     tracing::info!(
@@ -466,6 +468,7 @@ pub async fn post_cms_serverkeygen(
         .map_err(KipukaError::Auth)?;
     let auth_result = cms_auth::extract_signer_identity(&cms_result)?;
     let identity = &auth_result.identity;
+    state.record_auth_success(identity, "Cms").await;
     state.admit_enrollment(identity, "cms_est").await?;
 
     tracing::info!(
@@ -498,12 +501,10 @@ pub async fn post_cms_serverkeygen(
     }
 
     let key_type = super::serverkeygen::negotiate_key_type(csr_template)?;
-    let generated = crate::ca::keygen::generate_key_pair(
-        &key_type,
-        &super::serverkeygen::keygen_config(&state),
-        state.hsm.as_deref(),
-    )
-    .map_err(|e| KipukaError::Ca(format!("CMS key generation failed: {e}")))?;
+    let generated =
+        super::serverkeygen::generate_subscriber_key(&state, ca_id, identity, &key_type)
+            .await
+            .map_err(|e| KipukaError::Ca(format!("CMS key generation failed: {e}")))?;
     let new_csr = super::serverkeygen::build_keygen_csr(
         csr_template,
         &generated.public_key_der,
@@ -609,6 +610,7 @@ pub async fn post_cms_fullcmc(
         .map_err(KipukaError::Auth)?;
     let auth_result = cms_auth::extract_signer_identity(&cms_result)?;
     let identity = &auth_result.identity;
+    state.record_auth_success(identity, "Cms").await;
     state.admit_enrollment(identity, "cms_est").await?;
 
     // RHELBU-3536 R15: Validate id-kp-cmcRA EKU on the signer certificate.

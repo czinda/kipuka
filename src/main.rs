@@ -343,8 +343,14 @@ async fn run() -> Result<(), String> {
     };
 
     let mut app_state = state.build();
-    app_state.ha_manager =
-        kipuka::ha::build_manager(config.clone(), app_state.cas.clone(), app_state.hsm.clone());
+    kipuka::ca::record_key_loads(&app_state).await;
+    app_state.ha_manager = kipuka::ha::build_manager(
+        config.clone(),
+        app_state.cas.clone(),
+        app_state.hsm.clone(),
+        db.clone(),
+        audit.clone(),
+    );
     let ha_task = if let Some(manager) = &app_state.ha_manager {
         Some(manager.start().await)
     } else {
@@ -686,7 +692,7 @@ fn spawn_background_tasks(state: AppState) {
                 tracing::debug!("CRL refresh tick");
 
                 for (_ca_id, ca) in state.cas.iter() {
-                    if let Err(e) = regenerate_crl(&state, ca).await {
+                    if let Err(e) = kipuka::ca::crl::regenerate_crl(&state, ca).await {
                         tracing::error!(ca_id = %ca.id, error = %e, "CRL regeneration failed");
                     }
                 }
@@ -704,11 +710,8 @@ fn spawn_background_tasks(state: AppState) {
             loop {
                 interval.tick().await;
                 tracing::debug!("OTP cleanup tick");
-                let now_str = kipuka::timestamp::millis(time::OffsetDateTime::now_utc());
-                let sql = kipuka::db::pg_sql("DELETE FROM otp_tokens WHERE expires_at < ?");
-                match sqlx::query(sql).bind(&now_str).execute(&state.db).await {
-                    Ok(result) => {
-                        let removed = result.rows_affected();
+                match kipuka::auth::otp::purge_expired(&state).await {
+                    Ok(removed) => {
                         if removed > 0 {
                             tracing::info!(removed, "cleaned up expired OTP tokens");
                         }
@@ -720,136 +723,6 @@ fn spawn_background_tasks(state: AppState) {
             }
         });
     }
-}
-
-/// Regenerate the CRL for a single CA.
-async fn regenerate_crl(state: &AppState, ca: &Arc<CaState>) -> Result<(), String> {
-    use synta::ToDer as _;
-    use synta_certificate::CertificateListBuilder;
-
-    let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(kipuka::db::pg_sql(
-        "SELECT serial, revocation_time, revocation_reason \
-             FROM certificates WHERE ca_id = ? AND status = 'revoked'",
-    ))
-    .bind(&ca.id)
-    .fetch_all(&state.db)
-    .await
-    .map_err(|e| format!("DB query for revoked certs failed: {e}"))?;
-
-    let count = rows.len();
-
-    let ca_cert = synta_certificate::Certificate::from_der(&ca.cert_der)
-        .map_err(|e| format!("CA cert parse failed: {e}"))?;
-    let issuer_der = ca_cert
-        .tbs_certificate
-        .subject
-        .to_der()
-        .map_err(|e| format!("issuer Name encode failed: {e}"))?;
-
-    let sig_alg_der: &[u8] = match ca.hash_algorithm.as_str() {
-        "sha256" => &[
-            0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b, 0x05,
-            0x00,
-        ],
-        "sha384" => &[
-            0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0c, 0x05,
-            0x00,
-        ],
-        "sha512" => &[
-            0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0d, 0x05,
-            0x00,
-        ],
-        // ML-DSA CAs use "none" — the signature algorithm is determined by
-        // the key type (FIPS 204).  OID 2.16.840.1.101.3.4.3.18 = id-ml-dsa-65.
-        // The actual OID is selected by synta-certificate based on the key.
-        "none" => &[
-            0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12,
-        ],
-        other => return Err(format!("unsupported hash algorithm for CRL: {other}")),
-    };
-
-    let now = time::OffsetDateTime::now_utc();
-    let this_update = kipuka::timestamp::generalized(now);
-    let next_update = kipuka::timestamp::generalized(now + time::Duration::hours(1));
-
-    let mut builder = CertificateListBuilder::new()
-        .issuer(&issuer_der)
-        .this_update(&this_update)
-        .next_update(&next_update)
-        .signature_algorithm(sig_alg_der);
-
-    for (serial_hex, rev_time, rev_reason) in &rows {
-        let serial_bytes = hex::decode(serial_hex).unwrap_or_default();
-        let reason_code: Option<u8> = rev_reason.as_deref().map(|r| match r {
-            "keyCompromise" => 1,
-            "cACompromise" => 2,
-            "affiliationChanged" => 3,
-            "superseded" => 4,
-            "cessationOfOperation" => 5,
-            "certificateHold" => 6,
-            "removeFromCRL" => 8,
-            "privilegeWithdrawn" => 9,
-            "aACompromise" => 10,
-            _ => 0,
-        });
-        builder = builder.revoke(&serial_bytes, rev_time, reason_code);
-    }
-
-    let tbs_der = builder
-        .build()
-        .map_err(|e| format!("CRL TBS build failed: {e}"))?;
-
-    let ca_cfg = state
-        .config
-        .cas
-        .iter()
-        .find(|c| c.id == ca.id)
-        .ok_or_else(|| format!("no CaConfig for CA '{}'", ca.id))?;
-
-    let pem = std::fs::read(&ca_cfg.key_file)
-        .map_err(|e| format!("failed to read CA key {}: {e}", ca_cfg.key_file))?;
-    let pem_key = synta_certificate::BackendPrivateKey::from_pem(&pem, None)
-        .map_err(|e| format!("CA key parse failed: {e}"))?;
-
-    // Sign synchronously and drop the non-Send signer before any await.
-    // For ML-DSA CAs (hash_algorithm == "none"), pass "" so synta-certificate
-    // uses the key's native algorithm without a separate hash step.
-    let (signature, crl_der) = {
-        use synta_certificate::PrivateKey as _;
-        let effective_hash = if ca.hash_algorithm == "none" {
-            ""
-        } else {
-            &ca.hash_algorithm
-        };
-        let signer = pem_key.as_signer(effective_hash);
-        let sig = signer
-            .sign_tbs_erased(&tbs_der)
-            .map_err(|e| format!("CRL signing failed: {e}"))?;
-
-        let crl = CertificateListBuilder::assemble(&tbs_der, sig_alg_der, &sig)
-            .map_err(|e| format!("CRL assembly failed: {e}"))?;
-        (sig, crl)
-    };
-
-    let _ = &signature; // suppress unused warning
-
-    {
-        let mut cache = ca.crl_cache.lock();
-        *cache = Some((crl_der, std::time::Instant::now()));
-    }
-
-    tracing::info!(ca_id = %ca.id, revoked_count = count, "CRL regenerated");
-
-    kipuka::audit::record(
-        &state.db,
-        &state.audit,
-        kipuka::audit::AuditEvent::new(kipuka::audit::AuditEventType::CrlGenerate)
-            .with_ca_id(&ca.id)
-            .with_detail(format!("CRL generated with {count} revoked entries")),
-    )
-    .await;
-
-    Ok(())
 }
 
 /// Initialize a GSSAPI server credential if GSSAPI authentication is configured.

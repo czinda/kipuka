@@ -170,6 +170,9 @@ pub struct KeyGenResult {
     pub private_key_der: Zeroizing<Vec<u8>>,
     /// Key type that was generated.
     pub key_type: KeyType,
+    /// Whether the key was generated in an HSM and the token's copy has since
+    /// been destroyed. Always `false` for a software key.
+    pub token_key_destroyed: bool,
 }
 
 /// Configuration for key generation.
@@ -433,6 +436,7 @@ where
         public_key_der,
         private_key_der,
         key_type: key_type.clone(),
+        token_key_destroyed: false,
     })
 }
 
@@ -471,6 +475,7 @@ where
         public_key_der,
         private_key_der,
         key_type: key_type.clone(),
+        token_key_destroyed: false,
     })
 }
 
@@ -513,6 +518,7 @@ fn generate_hsm_key(
         public_key_der: generated.public_key_spki_der,
         private_key_der: generated.private_key_pkcs8_der,
         key_type: key_type.clone(),
+        token_key_destroyed: generated.token_key_destroyed,
     })
 }
 

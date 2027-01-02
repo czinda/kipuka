@@ -169,11 +169,17 @@ async fn cmp_independent_protected_part_lifecycle_and_self_revocation() {
         call(request(&cert, &key, true, true)).await.is_ok(),
         "self revocation must query subject_dn"
     );
-    let status: (String,) = sqlx::query_as("SELECT status FROM certificates WHERE serial='2a'")
-        .fetch_one(&server.state.db)
-        .await
-        .unwrap();
-    assert_eq!(status.0, "revoked");
+    let (status, revoked_at): (String, Option<String>) =
+        sqlx::query_as("SELECT status, revocation_time FROM certificates WHERE serial='2a'")
+            .fetch_one(&server.state.db)
+            .await
+            .unwrap();
+    assert_eq!(status, "revoked");
+    let revoked_at = revoked_at.expect("the CRL needs a revocation time");
+    assert!(
+        kipuka::timestamp::parse(&revoked_at).is_ok(),
+        "{revoked_at}"
+    );
     assert!(
         call(request(&cert, &key, false, true))
             .await

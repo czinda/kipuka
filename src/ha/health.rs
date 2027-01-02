@@ -75,6 +75,8 @@ pub struct ProbeMetrics {
     pub consecutive_successes: u32,
     /// Last observed response latency.
     pub last_latency: Option<Duration>,
+    /// Health state last written to the audit trail. Pools start healthy.
+    audited_health: HealthState,
 }
 
 impl ProbeMetrics {
@@ -84,6 +86,7 @@ impl ProbeMetrics {
             consecutive_failures: 0,
             consecutive_successes: 0,
             last_latency: None,
+            audited_health: HealthState::Healthy,
         }
     }
 }
@@ -143,6 +146,8 @@ pub struct HealthChecker {
     pool: Arc<CaPool>,
     config: HealthConfig,
     local: Option<Arc<LocalProbeContext>>,
+    /// Where health transitions are audited (FAU_GEN.1).
+    audit: Option<(sqlx::AnyPool, Arc<crate::audit::AuditState>)>,
     /// Per-CA probe metrics, keyed by CaId.
     metrics: Arc<parking_lot::RwLock<std::collections::HashMap<CaId, ProbeMetrics>>>,
 }
@@ -159,12 +164,19 @@ impl HealthChecker {
             pool,
             config,
             local: None,
+            audit: None,
             metrics: Arc::new(parking_lot::RwLock::new(metrics)),
         }
     }
 
     pub fn with_local(mut self, local: Arc<LocalProbeContext>) -> Self {
         self.local = Some(local);
+        self
+    }
+
+    /// Audit every health transition as `ca.health-change`.
+    pub fn with_audit(mut self, db: sqlx::AnyPool, audit: Arc<crate::audit::AuditState>) -> Self {
+        self.audit = Some((db, audit));
         self
     }
 
@@ -182,18 +194,59 @@ impl HealthChecker {
             let result = self.probe_ca(&conn.id).await;
             let elapsed = start.elapsed();
 
-            let mut metrics = self.metrics.write();
-            let m = metrics
-                .entry(conn.id.clone())
-                .or_insert_with(ProbeMetrics::new);
-            m.last_check = Some(Instant::now());
-            m.last_latency = Some(elapsed);
+            let reason = result.as_ref().err().cloned();
+            // The guard must not be held across the audit write below.
+            let change = {
+                let mut metrics = self.metrics.write();
+                let m = metrics
+                    .entry(conn.id.clone())
+                    .or_insert_with(ProbeMetrics::new);
+                m.last_check = Some(Instant::now());
+                m.last_latency = Some(elapsed);
 
-            match result {
-                Ok(()) => self.handle_probe_success(&conn.id, elapsed, m),
-                Err(e) => self.handle_probe_failure(&conn.id, e, m),
+                match result {
+                    Ok(()) => self.handle_probe_success(&conn.id, elapsed, m),
+                    Err(e) => self.handle_probe_failure(&conn.id, e, m),
+                }
+
+                // Compare the pool's settled state, so a change is audited once
+                // however many steps the probe handling took to reach it.
+                self.pool
+                    .status_snapshot()
+                    .get(&conn.id)
+                    .map(|status| status.health.clone())
+                    .filter(|health| *health != m.audited_health)
+                    .map(|to| (std::mem::replace(&mut m.audited_health, to.clone()), to))
+            };
+            if let Some((from, to)) = change {
+                self.audit_transition(&conn.id, &from, &to, reason).await;
             }
         }
+    }
+
+    /// Record a health transition (NIAP CA PP FAU_GEN.1).
+    async fn audit_transition(
+        &self,
+        id: &CaId,
+        from: &HealthState,
+        to: &HealthState,
+        reason: Option<String>,
+    ) {
+        let Some((db, audit)) = &self.audit else {
+            return;
+        };
+        let mut detail = format!("from={from:?}, to={to:?}");
+        if let Some(reason) = reason {
+            detail.push_str(&format!(", reason={reason}"));
+        }
+        crate::audit::record(
+            db,
+            audit,
+            crate::audit::AuditEvent::new(crate::audit::AuditEventType::CaHealthChange)
+                .with_ca_id(&id.0)
+                .with_detail(detail),
+        )
+        .await;
     }
 
     /// Probe a single CA backend.
