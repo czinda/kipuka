@@ -268,12 +268,11 @@ pub async fn post_fullcmc(
     // Resolve key material.
     let resolved_key = crate::ca::issue::resolve_signing_key(ca_cfg, state.hsm.as_ref()).await?;
 
-    let profile = crate::ca::issue::EnrollmentProfile {
-        max_validity_days: ca
-            .validity_days
-            .min(crate::ca::issue::cab_forum_max_validity_days()),
-        ..crate::ca::issue::EnrollmentProfile::default()
-    };
+    let profile = crate::ca::issue::EnrollmentProfile::for_ca(
+        ca,
+        ca_cfg,
+        label.extended_key_usage.as_deref(),
+    );
 
     let mut issued_certs: Vec<Vec<u8>> = Vec::new();
     let mut body_part_ids: Vec<u32> = Vec::new();

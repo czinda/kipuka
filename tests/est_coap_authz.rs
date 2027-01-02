@@ -280,3 +280,52 @@ async fn coap_early_refusals_are_audited() {
         .unwrap();
     assert_eq!(count, 2, "one record per refusal");
 }
+
+/// `extended_key_usage` applies over CoAP too: the label's list on the label,
+/// the CA's list elsewhere.
+#[tokio::test]
+async fn coap_simpleenroll_uses_the_configured_extended_key_usage() {
+    let directory = tempfile::tempdir().unwrap();
+    let key_file = directory.path().join("ca.key");
+    let mut config = config_with_secure_label();
+    config.est.labels[0].require_cn_match = false;
+    config.est.labels[0].extended_key_usage =
+        Some(vec![kipuka::config::ExtendedKeyUsage::ClientAuth]);
+    config.ocsp.enabled = false;
+    config.cas[0].key_file = key_file.to_str().unwrap().into();
+    let server = TestServer::start_with_config(config).await;
+    std::fs::write(&key_file, &server.ca.key_pem).unwrap();
+    let client_cert = kipuka_coap::dtls::ClientCertInfo::from_der(&server.ca.cert_der).unwrap();
+    let (csr, _key) = common::generate_test_csr("CN=device-a.example.com", "ec:P-256");
+    let handler = CoapEstHandler::new(server.state.clone());
+    let responses = tokio::task::spawn_blocking(move || {
+        [None, Some("secure")].map(|label| {
+            handler
+                .handle(
+                    EstOperation::SimpleEnroll,
+                    label,
+                    &csr,
+                    Some(285),
+                    Some(&client_cert),
+                )
+                .unwrap()
+        })
+    })
+    .await
+    .unwrap();
+
+    for (response, want) in responses.iter().zip([
+        "TLS Web Server Authentication",
+        "TLS Web Client Authentication",
+    ]) {
+        let pkcs7 = openssl::pkcs7::Pkcs7::from_der(&response.payload).unwrap();
+        let cert = pkcs7.signed().unwrap().certificates().unwrap()[0].to_owned();
+        let text = String::from_utf8(cert.to_text().unwrap()).unwrap();
+        let usage = text
+            .lines()
+            .skip_while(|l| !l.contains("X509v3 Extended Key Usage"))
+            .nth(1)
+            .unwrap();
+        assert_eq!(usage.trim(), want);
+    }
+}

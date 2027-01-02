@@ -256,6 +256,44 @@ rejects a CSR with no SAN whatever `require_san` says, and `require_san = false`
 does not loosen it. `require_san = true` adds nothing to a label that already
 sets `require_san_match`, but covers the labels that do not.
 
+### Choosing the Extended Key Usage
+
+Certificates signed by a local or HSM-held CA carry `serverAuth` only, as the
+Chrome Root Program requires of public TLS certificates. Such a certificate is
+refused as a TLS client certificate, so it cannot renew itself through
+`/simplereenroll`. `extended_key_usage` changes that, on a CA or on a label:
+
+```toml
+[[ca]]
+id = "devices"
+cert_file = "/etc/kipuka/ca/devices.pem"
+key_file = "/etc/kipuka/ca/devices.key"
+extended_key_usage = ["serverAuth", "clientAuth"]
+
+[[est.label]]
+name = "sensors"
+ca_id = "devices"
+extended_key_usage = ["clientAuth"]
+```
+
+- Allowed values are `"serverAuth"` and `"clientAuth"`. Anything else, an empty
+  list or a repeated value is a startup error.
+- A label's list replaces the CA's. The label used for the request decides, so
+  renew through the same label. CMP has no labels and uses the CA's list.
+- A CA with `cab_forum_compliant = true` allows only `["serverAuth"]`, on itself
+  and on its labels.
+- Certificates issued through `[dogtag]` ignore the setting: the Dogtag profile
+  decides.
+- Existing certificates keep their usage, and STAR orders keep the usage they
+  were created with.
+
+**A `clientAuth` certificate is a credential.** If `[tls] ca_file` trusts the
+issuing CA, its holder can authenticate every mTLS enrollment route, so restrict
+names with `require_cn_match`, `require_san_match` or the `permitted_*` lists.
+With `[admin] auth_method = "mtls"`, `admin_ca_file` must not trust that CA: the
+admin role comes from the certificate subject, which the enrolling client chose.
+kipuka logs a warning at startup for that combination.
+
 
 ## Standards references and implementation scope
 

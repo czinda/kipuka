@@ -178,6 +178,8 @@ pub struct LabelExtractor {
     pub csr_template: Option<crate::config::CsrTemplate>,
     /// Per-label maximum validity (overrides CA default).
     pub max_validity_days: Option<u32>,
+    /// Per-label Extended Key Usage (overrides the CA's list).
+    pub extended_key_usage: Option<Vec<crate::config::ExtendedKeyUsage>>,
     /// Per-label disconnected mode override.
     pub disconnected: Option<bool>,
 }
@@ -280,6 +282,7 @@ impl LabelExtractor {
                     csr_attributes: label_config.csr_attributes.clone(),
                     csr_template: label_config.csr_template.clone(),
                     max_validity_days: label_config.max_validity_days,
+                    extended_key_usage: label_config.extended_key_usage.clone(),
                     disconnected: label_config.disconnected,
                 })
             }
@@ -298,6 +301,7 @@ impl LabelExtractor {
                     csr_attributes: est_config.csr_attributes.clone(),
                     csr_template: est_config.csr_template.clone(),
                     max_validity_days: None,
+                    extended_key_usage: None,
                     disconnected: None,
                 })
             }

@@ -9,6 +9,58 @@
 
 use serde::Deserialize;
 
+/// An Extended Key Usage (RFC 5280 §4.2.1.12) an operator may put in
+/// certificates signed by a local CA.
+///
+/// Only the two TLS purposes exist, because this is the whole allowlist: any
+/// other name is a startup error.  In particular `OCSPSigning` would let an
+/// enrolled client answer OCSP for its issuer, `cmcRA` would make it a
+/// registration authority here, and `anyExtendedKeyUsage` would grant both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum ExtendedKeyUsage {
+    /// id-kp-serverAuth (1.3.6.1.5.5.7.3.1).
+    #[serde(rename = "serverAuth")]
+    ServerAuth,
+    /// id-kp-clientAuth (1.3.6.1.5.5.7.3.2).
+    #[serde(rename = "clientAuth")]
+    ClientAuth,
+}
+
+impl ExtendedKeyUsage {
+    /// Used when neither the label nor the CA sets `extended_key_usage`.
+    ///
+    /// `serverAuth` alone, as the Chrome Root Program requires of publicly
+    /// trusted TLS certificates.
+    pub const DEFAULT: &'static [Self] = &[Self::ServerAuth];
+
+    /// The RFC 5280 name, as written in the configuration.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ServerAuth => "serverAuth",
+            Self::ClientAuth => "clientAuth",
+        }
+    }
+
+    /// Reject lists that parse but do not describe an extension: RFC 5280
+    /// requires at least one purpose, and a repeated one is a typo.
+    pub(super) fn validate_list(usages: &[Self]) -> Result<(), String> {
+        if usages.is_empty() {
+            return Err("extended_key_usage must not be empty".into());
+        }
+        if let Some((_, usage)) = usages
+            .iter()
+            .enumerate()
+            .find(|(i, usage)| usages[..*i].contains(usage))
+        {
+            return Err(format!(
+                "extended_key_usage lists {:?} twice",
+                usage.as_str()
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// `[[ca]]` section — per-CA key material and issuance policy.
 ///
 /// Multiple CAs are supported via the TOML array-of-tables syntax:
@@ -137,8 +189,21 @@ pub struct CaConfig {
     /// - Maximum validity per Ballot SC-081v3 schedule (200 days as of 2026-03-15)
     /// - Required key usage and extended key usage extensions
     /// - Minimum RSA 2048-bit key size in CSRs
+    ///
+    /// It also refuses, at startup, any `extended_key_usage` other than
+    /// `["serverAuth"]` on this CA or on a label that issues from it.
     #[serde(default)]
     pub cab_forum_compliant: bool,
+
+    /// Extended Key Usage of certificates this CA signs locally.
+    ///
+    /// Allowed values: `"serverAuth"`, `"clientAuth"`.  When absent,
+    /// `["serverAuth"]`.  A label's `extended_key_usage` replaces this list.
+    ///
+    /// A certificate without `clientAuth` cannot authenticate mutual TLS, so
+    /// it cannot be renewed through `/simplereenroll`.
+    #[serde(default)]
+    pub extended_key_usage: Option<Vec<ExtendedKeyUsage>>,
 }
 
 fn default_key_type() -> String {
@@ -169,5 +234,16 @@ impl CaConfig {
     /// Returns `true` when this CA uses an HSM-backed key via PKCS#11.
     pub fn is_hsm_backed(&self) -> bool {
         self.pkcs11_uri.is_some()
+    }
+
+    /// The Extended Key Usage for a request: the label's list when it has
+    /// one, else this CA's, else [`ExtendedKeyUsage::DEFAULT`].
+    pub fn effective_extended_key_usage<'a>(
+        &'a self,
+        label: Option<&'a [ExtendedKeyUsage]>,
+    ) -> &'a [ExtendedKeyUsage] {
+        label
+            .or(self.extended_key_usage.as_deref())
+            .unwrap_or(ExtendedKeyUsage::DEFAULT)
     }
 }

@@ -263,6 +263,9 @@ impl Config {
             }
         }
 
+        // ── Extended Key Usage ───────────────────────────────────────────────
+        self.validate_extended_key_usage()?;
+
         // ── OTP ──────────────────────────────────────────────────────────────
         self.otp.validate()?;
 
@@ -355,6 +358,79 @@ impl Config {
             }
         }
 
+        Ok(())
+    }
+
+    /// Validate every `extended_key_usage` list and the CA each applies to.
+    ///
+    /// Requires the CA list and label CA references to be validated already.
+    fn validate_extended_key_usage(&self) -> Result<(), String> {
+        let check = |scope: &str, ca: &CaConfig, label: Option<&[ExtendedKeyUsage]>| {
+            let usages = ca.effective_extended_key_usage(label);
+            ExtendedKeyUsage::validate_list(usages).map_err(|e| format!("{scope}: {e}"))?;
+            if ca.cab_forum_compliant && usages != ExtendedKeyUsage::DEFAULT {
+                return Err(format!(
+                    "{scope}: CA {:?} sets cab_forum_compliant, which allows only \
+                     extended_key_usage = [\"serverAuth\"]",
+                    ca.id
+                ));
+            }
+            Ok(usages.contains(&ExtendedKeyUsage::ClientAuth))
+        };
+
+        let mut issues_client_auth = false;
+        for ca in &self.cas {
+            issues_client_auth |= check(&format!("CA {:?}", ca.id), ca, None)?;
+        }
+        for label in &self.est.labels {
+            let Some(usages) = label.extended_key_usage.as_deref() else {
+                continue;
+            };
+            let scope = format!("EST label {:?}", label.name);
+            let default_id = &self.default_ca().id;
+            let ca_ids = if label.ca_pool.is_empty() {
+                std::slice::from_ref(label.ca_id.as_ref().unwrap_or(default_id))
+            } else {
+                &label.ca_pool
+            };
+            for ca in self.cas.iter().filter(|ca| ca_ids.contains(&ca.id)) {
+                issues_client_auth |= check(&scope, ca, Some(usages))?;
+            }
+        }
+
+        // The admin API maps a client certificate's subject to a role, and an
+        // enrolling client chooses its own subject unless a label restricts it.
+        if issues_client_auth
+            && self
+                .admin
+                .as_ref()
+                .is_some_and(|a| a.enabled && a.auth_method == AdminAuthMethod::Mtls)
+        {
+            tracing::warn!(
+                "extended_key_usage issues clientAuth certificates and [admin] uses mtls: \
+                 [admin].admin_ca_file must not trust a CA that issues them, or an \
+                 enrolled client could request an operator's subject name"
+            );
+        }
+        if self.dogtag.is_some()
+            && (self.cas.iter().any(|c| c.extended_key_usage.is_some())
+                || self
+                    .est
+                    .labels
+                    .iter()
+                    .any(|l| l.extended_key_usage.is_some()))
+        {
+            tracing::warn!(
+                "extended_key_usage does not apply to certificates issued by [dogtag]; \
+                 the Dogtag profile sets their usage"
+            );
+        }
+        if self.est.default_profile.is_some() {
+            tracing::warn!(
+                "[est].default_profile has no effect; use extended_key_usage on a [[ca]] \
+                 or [[est.label]] to choose the key usage of issued certificates"
+            );
+        }
         Ok(())
     }
 
@@ -532,6 +608,103 @@ ca_id = "nonexistent"
         let cfg: Config = toml::from_str(toml).unwrap();
         let err = cfg.validate().unwrap_err();
         assert!(err.contains("nonexistent"), "err: {err}");
+    }
+
+    /// Two CAs, `a` the default, with `a_extra` in `[[ca]] a` and `tail`
+    /// appended after both.
+    fn eku_config(a_extra: &str, tail: &str) -> Result<Config, String> {
+        let toml = format!(
+            r#"
+[database]
+url = "sqlite::memory:"
+[[ca]]
+id = "a"
+is_default = true
+key_file = "/tmp/a.key"
+cert_file = "/tmp/a.crt"
+{a_extra}
+[[ca]]
+id = "b"
+key_file = "/tmp/b.key"
+cert_file = "/tmp/b.crt"
+{tail}
+"#
+        );
+        let cfg: Config = toml::from_str(&toml).map_err(|e| e.to_string())?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    #[test]
+    fn extended_key_usage_resolves_label_then_ca_then_server_auth() {
+        use ExtendedKeyUsage::{ClientAuth, ServerAuth};
+        let cfg = eku_config(
+            r#"extended_key_usage = ["serverAuth", "clientAuth"]"#,
+            r#"
+[[est.label]]
+name = "devices"
+extended_key_usage = ["clientAuth"]
+"#,
+        )
+        .unwrap();
+        let label = cfg.est.labels[0].extended_key_usage.as_deref();
+        let (a, b) = (&cfg.cas[0], &cfg.cas[1]);
+        assert_eq!(a.effective_extended_key_usage(label), [ClientAuth]);
+        assert_eq!(
+            a.effective_extended_key_usage(None),
+            [ServerAuth, ClientAuth]
+        );
+        assert_eq!(b.effective_extended_key_usage(None), [ServerAuth]);
+    }
+
+    #[test]
+    fn extended_key_usage_rejects_bad_lists() {
+        for (list, want) in [
+            (r#"["OCSPSigning"]"#, "unknown variant"),
+            (r#"["cmcRA"]"#, "unknown variant"),
+            (r#"["anyExtendedKeyUsage"]"#, "unknown variant"),
+            (r#"["clientauth"]"#, "unknown variant"),
+            (r#"["1.3.6.1.5.5.7.3.2"]"#, "unknown variant"),
+            ("[]", "must not be empty"),
+            (r#"["clientAuth", "clientAuth"]"#, "twice"),
+        ] {
+            let setting = format!("extended_key_usage = {list}");
+            let on_ca = eku_config(&setting, "").unwrap_err();
+            assert!(on_ca.contains(want), "{list} on CA: {on_ca}");
+            let label = format!("[[est.label]]\nname = \"devices\"\n{setting}");
+            let on_label = eku_config("", &label).unwrap_err();
+            assert!(on_label.contains(want), "{list} on label: {on_label}");
+        }
+    }
+
+    #[test]
+    fn cab_forum_ca_allows_only_server_auth() {
+        let compliant = "cab_forum_compliant = true";
+        let label = |ca: &str, usage: &str| {
+            format!(
+                "[[est.label]]\nname = \"devices\"\nca_id = \"{ca}\"\n\
+                 extended_key_usage = [\"{usage}\"]"
+            )
+        };
+        eku_config(compliant, "").unwrap();
+        eku_config(compliant, &label("a", "serverAuth")).unwrap();
+        // Another CA's label is unaffected.
+        eku_config(compliant, &label("b", "clientAuth")).unwrap();
+
+        let on_ca = format!("{compliant}\nextended_key_usage = [\"serverAuth\", \"clientAuth\"]");
+        let unlabelled_ca =
+            "[[est.label]]\nname = \"devices\"\nextended_key_usage = [\"clientAuth\"]";
+        let pool = "[ha]\nenabled = true\n[[est.label]]\nname = \"devices\"\n\
+                    ca_pool = [\"b\", \"a\"]\nextended_key_usage = [\"clientAuth\"]";
+        for (extra, tail) in [
+            (on_ca.as_str(), String::new()),
+            (compliant, label("a", "clientAuth")),
+            (compliant, unlabelled_ca.to_string()),
+            (compliant, pool.to_string()),
+        ] {
+            let err = eku_config(extra, &tail).unwrap_err();
+            assert!(err.contains("cab_forum_compliant"), "{tail}: {err}");
+        }
     }
 
     #[test]
