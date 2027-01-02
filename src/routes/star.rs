@@ -155,10 +155,6 @@ pub async fn post_star_order(
         .ok_or(KipukaError::NotFound)?;
     let resolved_key = crate::ca::issue::resolve_signing_key(ca_cfg, state.hsm.as_ref()).await?;
     let profile = crate::ca::issue::EnrollmentProfile {
-        max_validity_days: label
-            .max_validity_days
-            .unwrap_or(ca.validity_days)
-            .min(crate::ca::issue::cab_forum_max_validity_days()),
         max_validity_seconds: Some(renewal_interval_secs),
         max_not_after: Some(
             time::OffsetDateTime::now_utc()
@@ -167,7 +163,7 @@ pub async fn post_star_order(
                     KipukaError::BadRequest("STAR lifetime exceeds timestamp range".into())
                 })?,
         ),
-        ..Default::default()
+        ..label.enrollment_profile(ca)
     };
     crate::audit::record_checked(
         &state.db,

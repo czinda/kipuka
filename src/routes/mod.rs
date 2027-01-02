@@ -137,6 +137,33 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .with_state(state)
 }
 
+/// Refuse an enrollment operation that its `[est]` switch turns off.
+///
+/// Called after admission, so the refusal is audited (FAU_GEN.1) with the
+/// authenticated identity.  It is a policy refusal, hence 403 rather than 400.
+async fn require_operation_enabled(
+    state: &AppState,
+    enabled: bool,
+    operation: &str,
+    denied_event: &str,
+    ca_id: &str,
+    identity: &str,
+) -> Result<(), KipukaError> {
+    if enabled {
+        return Ok(());
+    }
+    let reason = format!("{operation} is not enabled on this server");
+    tracing::warn!(%ca_id, %identity, %reason, "enrollment refused");
+    state
+        .record_audit_event_with_actor(
+            denied_event,
+            identity,
+            &format!("ca_id={ca_id}, identity={identity}, reason={reason}"),
+        )
+        .await;
+    Err(KipukaError::Forbidden(reason))
+}
+
 // ── Label extractor ──────────────────────────────────────────────────────────
 
 /// Resolved EST label configuration for the current request.
@@ -176,7 +203,7 @@ pub struct LabelExtractor {
     pub csr_attributes: Vec<String>,
     /// Per-label CSR template (RFC 9908); `None` means no template.
     pub csr_template: Option<crate::config::CsrTemplate>,
-    /// Per-label maximum validity (overrides CA default).
+    /// Per-label maximum validity; see [`Self::enrollment_profile`].
     pub max_validity_days: Option<u32>,
     /// Per-label disconnected mode override.
     pub disconnected: Option<bool>,
@@ -202,6 +229,26 @@ impl LabelExtractor {
             permitted_dns_names: &self.permitted_dns_names,
             permitted_ip_addresses: &self.permitted_ip_addresses,
             permitted_emails: &self.permitted_emails,
+        }
+    }
+
+    /// The issuance profile for this label on `ca`.
+    ///
+    /// The validity is the smallest of the label's `max_validity_days`, the
+    /// CA's `validity_days` and the CA/Browser Forum cap, so a label can
+    /// shorten what its CA allows but never extend it.  Every transport builds
+    /// its profile here.
+    pub fn enrollment_profile(
+        &self,
+        ca: &crate::state::CaState,
+    ) -> crate::ca::issue::EnrollmentProfile {
+        crate::ca::issue::EnrollmentProfile {
+            max_validity_days: self
+                .max_validity_days
+                .unwrap_or(u32::MAX)
+                .min(ca.validity_days)
+                .min(crate::ca::issue::cab_forum_max_validity_days()),
+            ..Default::default()
         }
     }
 

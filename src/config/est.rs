@@ -108,11 +108,13 @@ pub enum EstAuthMethod {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EstConfig {
-    /// Enable the `/simpleenroll` endpoint (RFC 7030 §4.2).
+    /// Enable simple enrollment (RFC 7030 §4.2): `/simpleenroll`,
+    /// `/cms/simpleenroll` and CoAP.  When `false`, they answer 403.
     #[serde(default = "bool_true")]
     pub simpleenroll: bool,
 
-    /// Enable the `/simplereenroll` endpoint (RFC 7030 §4.2.2).
+    /// Enable re-enrollment (RFC 7030 §4.2.2): `/simplereenroll`,
+    /// `/cms/simplereenroll` and CoAP.  When `false`, they answer 403.
     #[serde(default = "bool_true")]
     pub simplereenroll: bool,
 
@@ -166,7 +168,8 @@ pub struct EstConfig {
     #[serde(default = "default_serverkeygen_encryption")]
     pub serverkeygen_encryption_algorithm: String,
 
-    /// Enable the `/csrattrs` endpoint (RFC 7030 §4.5).
+    /// Enable the `/csrattrs` endpoint (RFC 7030 §4.5), on HTTP and CoAP.
+    /// When `false`, it answers 404: no CSR attributes are available.
     #[serde(default = "bool_true")]
     pub csrattrs: bool,
 
@@ -330,7 +333,9 @@ pub struct EstLabelConfig {
 
     /// Maximum validity period (days) for certificates issued under this label.
     ///
-    /// Overrides the CA's default `validity_days` for this label.
+    /// The smallest of this, the CA's `validity_days` and the CA/Browser Forum
+    /// cap applies, so a label can shorten the CA's limit but not extend it.
+    /// A Dogtag CA sets the validity from its own profile instead.
     pub max_validity_days: Option<u32>,
 
     /// Enable disconnected mode for this specific label.

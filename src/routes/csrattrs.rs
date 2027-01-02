@@ -126,13 +126,19 @@ pub mod oids {
 ///
 /// # Errors
 ///
-/// - `404 Not Found` — unknown EST label
+/// - `404 Not Found` — unknown EST label, or `[est].csrattrs` is off
 /// - `500 Internal Server Error` — attribute encoding failure
 pub async fn get_csrattrs(
     _auth: OptionalAuth,
     label: LabelExtractor,
     State(state): State<Arc<AppState>>,
 ) -> Result<Response, KipukaError> {
+    // RFC 7030 §4.5.2: 404 means that no CSR attributes are available, so a
+    // client goes on to enroll without them.  A 403 could stop it instead.
+    if !state.config.est.csrattrs {
+        return Err(KipukaError::NotFound);
+    }
+
     let ca_id = label.ca_id();
 
     tracing::debug!(
