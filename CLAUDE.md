@@ -39,6 +39,11 @@ described working code as absent.
 ## Architecture
 - Workspace with internal crates: kipuka-est, kipuka-hsm, kipuka-otp, kipuka-util, kipuka-dogtag, kipuka-coap (plus kipuka-cli, kipuka-keygen)
 - ✅ EST operations: /cacerts, /simpleenroll, /simplereenroll, /csrattrs
+  - `[est].simpleenroll`, `simplereenroll` and `csrattrs` switch them off on HTTP, CMS-EST and
+    CoAP alike (403 and `enroll.reject`; 404 for csrattrs).
+  - Validity is the smallest of `[[est.label]] max_validity_days`, the CA's `validity_days` and
+    the CA/B cap. Build profiles with `LabelExtractor::enrollment_profile`, never by hand.
+    Not applied when Dogtag issues. Covered by `tests/est_policy_settings.rs`.
 - ✅ /serverkeygen — generates a real server-side key pair and returns it with the issued
   certificate as `multipart/mixed` (RFC 7030 §4.4). Three backends: Dogtag CA SSKG profile
   with KRA archival, local software, and local HSM (`[hsm].serverkeygen`, keys generated in

@@ -64,7 +64,7 @@ use crate::state::AppState;
 ///
 /// - `400 Bad Request` — malformed CSR, POP linking failure
 /// - `401 Unauthorized` — mTLS required but not provided
-/// - `403 Forbidden` — client certificate revoked
+/// - `403 Forbidden` — `[est].simplereenroll` is off, or client certificate revoked
 /// - `415 Unsupported Media Type` — wrong Content-Type
 /// - `500 Internal Server Error` — CA signing failure
 pub async fn post_simplereenroll(
@@ -89,6 +89,16 @@ pub async fn post_simplereenroll(
 
     let identity = &auth.0.identity;
     state.admit_enrollment(identity, "simplereenroll").await?;
+
+    super::require_operation_enabled(
+        &state,
+        state.config.est.simplereenroll,
+        "re-enrollment",
+        "simplereenroll_denied",
+        ca_id,
+        identity,
+    )
+    .await?;
 
     tracing::info!(
         ca_id = %ca_id,
@@ -177,12 +187,7 @@ pub async fn post_simplereenroll(
     let resolved_key = crate::ca::issue::resolve_signing_key(ca_cfg, state.hsm.as_ref()).await?;
 
     // Build the enrollment profile.
-    let profile = crate::ca::issue::EnrollmentProfile {
-        max_validity_days: ca
-            .validity_days
-            .min(crate::ca::issue::cab_forum_max_validity_days()),
-        ..crate::ca::issue::EnrollmentProfile::default()
-    };
+    let profile = label.enrollment_profile(ca);
 
     // Issue the renewed certificate.
     let result = match crate::ca::issue::issue_certificate(

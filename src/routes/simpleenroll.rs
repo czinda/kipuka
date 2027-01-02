@@ -50,6 +50,7 @@ use crate::state::AppState;
 ///
 /// - `400 Bad Request` — malformed CSR, invalid base64, self-signature failure
 /// - `401 Unauthorized` — authentication failed
+/// - `403 Forbidden` — `[est].simpleenroll` is off, or the CSR is not authorized
 /// - `415 Unsupported Media Type` — wrong Content-Type
 /// - `500 Internal Server Error` — CA signing failure
 /// - `503 Service Unavailable` — CA backend unavailable (with Retry-After)
@@ -62,6 +63,16 @@ pub async fn post_simpleenroll(
     let ca_id = label.ca_id();
     let identity = &auth.0.identity;
     state.admit_enrollment(identity, "simpleenroll").await?;
+
+    super::require_operation_enabled(
+        &state,
+        state.config.est.simpleenroll,
+        "simple enrollment",
+        "simpleenroll_denied",
+        ca_id,
+        identity,
+    )
+    .await?;
 
     tracing::info!(
         ca_id = %ca_id,
@@ -180,14 +191,9 @@ pub async fn post_simpleenroll(
     // Resolve key material.
     let resolved_key = crate::ca::issue::resolve_signing_key(ca_cfg, state.hsm.as_ref()).await?;
 
-    // Build the enrollment profile (use defaults for now; a full implementation
-    // would load a named profile from the label config).
-    let profile = crate::ca::issue::EnrollmentProfile {
-        max_validity_days: ca
-            .validity_days
-            .min(crate::ca::issue::cab_forum_max_validity_days()),
-        ..crate::ca::issue::EnrollmentProfile::default()
-    };
+    // Build the enrollment profile (defaults plus the label's validity limit; a
+    // full implementation would load a named profile from the label config).
+    let profile = label.enrollment_profile(ca);
 
     // Issue the certificate.
     let result = match crate::ca::issue::issue_certificate(

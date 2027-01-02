@@ -49,6 +49,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `[est] simpleenroll`, `simplereenroll` and `csrattrs` were parsed but ignored.
+  **If your configuration sets one to `false`, that operation now stops**, on
+  HTTP, CMS-EST and CoAP. Enrollment is refused with 403 and audited as
+  `enroll.reject`; `/csrattrs` answers 404, which tells clients to enroll
+  without CSR attributes.
+- `[[est.label]] max_validity_days` was ignored by every enrollment operation.
+  The smallest of the label limit, the CA's `validity_days` and the CA/Browser
+  Forum cap now applies on HTTP, CMS-EST and CoAP. **Labels that set it below
+  the CA's limit will issue shorter certificates than before.** It does not
+  apply when Dogtag issues the certificate.
 - CoAP refusals that were never audited now are, as `enroll.reject`: a missing
   client certificate, a revoked one, a label that forbids mTLS, and every
   refused server-side key generation. Successful CoAP key generation is audited

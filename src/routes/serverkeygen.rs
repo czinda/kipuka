@@ -462,12 +462,7 @@ pub async fn post_serverkeygen(
     let resolved_key = crate::ca::issue::resolve_signing_key(ca_cfg, state.hsm.as_ref()).await?;
 
     // Step 5: Issue the certificate (CA signs using its own key).
-    let profile = crate::ca::issue::EnrollmentProfile {
-        max_validity_days: ca
-            .validity_days
-            .min(crate::ca::issue::cab_forum_max_validity_days()),
-        ..crate::ca::issue::EnrollmentProfile::default()
-    };
+    let profile = label.enrollment_profile(ca);
 
     let issuance_result = crate::ca::issue::issue_certificate(
         &new_csr_der,

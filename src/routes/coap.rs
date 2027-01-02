@@ -123,6 +123,29 @@ impl CoapEstHandler {
                     .map_err(|e| CoapError::Internal(e.to_string()))
             })?;
         }
+        // The `[est]` switches apply here as on HTTP. They are checked per
+        // operation because re-enrollment shares `handle_simpleenroll`;
+        // `handle_serverkeygen` checks its own.
+        let est = &self.state.config.est;
+        match operation {
+            EstOperation::SimpleEnroll if !est.simpleenroll => {
+                return Err(CoapError::Forbidden(
+                    "simple enrollment is not enabled on this server".into(),
+                ));
+            }
+            EstOperation::SimpleReenroll if !est.simplereenroll => {
+                return Err(CoapError::Forbidden(
+                    "re-enrollment is not enabled on this server".into(),
+                ));
+            }
+            // 4.04, as on HTTP: no CSR attributes are available.
+            EstOperation::CsrAttrs if !est.csrattrs => {
+                return Err(CoapError::ResourceNotFound(
+                    "CSR attributes are not enabled on this server".into(),
+                ));
+            }
+            _ => {}
+        }
         match operation {
             EstOperation::CaCerts => handle_cacerts(label, &self.state),
             EstOperation::SimpleEnroll => {
@@ -303,13 +326,7 @@ fn handle_simpleenroll(
     let resolved_key = crate::ca::issue::resolve_signing_key_sync(ca_cfg, state.hsm.as_ref())
         .map_err(|e| CoapError::Internal(format!("signing key resolution failed: {e}")))?;
 
-    // Build a default enrollment profile.
-    let profile = crate::ca::issue::EnrollmentProfile {
-        max_validity_days: ca
-            .validity_days
-            .min(crate::ca::issue::cab_forum_max_validity_days()),
-        ..crate::ca::issue::EnrollmentProfile::default()
-    };
+    let profile = label_ex.enrollment_profile(ca);
 
     // Issue the certificate using the shared issuance logic.
     let result = crate::ca::issue::issue_certificate(
@@ -483,12 +500,7 @@ fn handle_serverkeygen(
     let resolved_key = crate::ca::issue::resolve_signing_key_sync(ca_cfg, state.hsm.as_ref())
         .map_err(|e| CoapError::Internal(format!("signing key resolution failed: {e}")))?;
 
-    let profile = crate::ca::issue::EnrollmentProfile {
-        max_validity_days: ca
-            .validity_days
-            .min(crate::ca::issue::cab_forum_max_validity_days()),
-        ..crate::ca::issue::EnrollmentProfile::default()
-    };
+    let profile = label_ex.enrollment_profile(ca);
 
     let result = crate::ca::issue::issue_certificate(
         &new_csr_der,
