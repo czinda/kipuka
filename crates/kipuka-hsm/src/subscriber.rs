@@ -47,7 +47,7 @@ use cryptoki::mechanism::{Mechanism, MechanismType};
 use cryptoki::object::{Attribute, AttributeType, ObjectHandle};
 use cryptoki::session::Session;
 use cryptoki::types::Ulong;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 use zeroize::Zeroizing;
 
 use crate::error::{HsmError, HsmResult};
@@ -62,6 +62,8 @@ pub struct SubscriberKey {
     pub public_key_spki_der: Vec<u8>,
     /// PKCS#8 `PrivateKeyInfo` DER, for delivery to the client.
     pub private_key_pkcs8_der: Zeroizing<Vec<u8>>,
+    /// Whether the token confirmed destroying its copy of the private key.
+    pub token_key_destroyed: bool,
 }
 
 /// Size of the AES key-encryption key used to wrap the subscriber key out.
@@ -104,10 +106,15 @@ pub fn generate_subscriber_key(
     // Everything from here must clean up the session objects on the way out.
     let result = export_wrapped(&session, private_key, algorithm);
 
-    for handle in [private_key, public_key] {
-        if let Err(e) = session.destroy_object(handle) {
-            debug!(error = %e, "could not destroy subscriber key session object");
+    let token_key_destroyed = match session.destroy_object(private_key) {
+        Ok(()) => true,
+        Err(e) => {
+            warn!(error = %e, "could not destroy subscriber private key session object");
+            false
         }
+    };
+    if let Err(e) = session.destroy_object(public_key) {
+        debug!(error = %e, "could not destroy subscriber public key session object");
     }
 
     let private_key_pkcs8_der = result?;
@@ -130,6 +137,7 @@ pub fn generate_subscriber_key(
     Ok(SubscriberKey {
         public_key_spki_der,
         private_key_pkcs8_der,
+        token_key_destroyed,
     })
 }
 

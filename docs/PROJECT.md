@@ -37,7 +37,7 @@ capabilities implemented and tested:
   cryptographic verification
 
 ### Security
-- **Audit** — 22 event types across 7 categories with database and file backends
+- **Audit** — 21 event types across 7 categories with database and file backends
 - **Multi-CA HA** — Active-passive, round-robin, weighted, and latency-based failover
 - **Key generation** — RSA, ECDSA, ML-DSA (FIPS 204), ML-KEM (FIPS 203), composite hybrids
 - **OCSP client** — Response caching, CRL fallback

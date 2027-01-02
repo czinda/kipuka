@@ -136,7 +136,7 @@ impl TestServer {
 
         // Build OTP store
 
-        let audit = Arc::new(AuditState::new());
+        let audit = Arc::new(AuditState::with_config(config.audit.clone()));
 
         let builder = AppStateBuilder::new()
             .config(Arc::new(config))

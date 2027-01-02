@@ -107,6 +107,22 @@ pub struct AdminAuth {
 }
 
 impl AdminAuth {
+    /// Audit an accepted admin credential (FAU_GEN.1) and build the context.
+    ///
+    /// Recorded as `admin.login`, not `auth.success`: an operator polling the
+    /// admin API must not reset the FAU_ARP.1 count of client lockouts.
+    async fn accept(identity: String, role: AdminRole, app: &AppState) -> Self {
+        crate::audit::record(
+            &app.db,
+            &app.audit,
+            crate::audit::AuditEvent::new(crate::audit::AuditEventType::AdminLogin)
+                .with_operator(&identity)
+                .with_detail(format!("role={role:?}")),
+        )
+        .await;
+        Self { identity, role }
+    }
+
     /// Enforce that the caller holds the [`AdminRole::Operator`] role.
     ///
     /// Returns `Some(403)` for an auditor (or any non-operator) and `None`
@@ -184,10 +200,7 @@ where
                     AdminRole::Operator => "admin",
                     AdminRole::Auditor => "auditor",
                 };
-                return Ok(AdminAuth {
-                    identity: identity.to_string(),
-                    role,
-                });
+                return Ok(AdminAuth::accept(identity.to_string(), role, &_app).await);
             }
             // Token did not match either slot — fall through to 401.
         }
@@ -205,7 +218,7 @@ where
                         crate::auth::mtls::check_revocation(&cert.0, &_app)
                             .await
                             .map_err(|e| crate::error::KipukaError::Auth(e).into_response())?;
-                        return Ok(AdminAuth { identity, role });
+                        return Ok(AdminAuth::accept(identity, role, &_app).await);
                     }
                     Err(reason) => {
                         tracing::warn!(

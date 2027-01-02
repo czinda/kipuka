@@ -23,6 +23,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `false` on neither. Independent of `require_san_match`, which still needs the
   identity in a SAN.
 - ML-DSA-44/65/87 TLS server keys on a PKCS#11 token.
+- Audit events that were defined but never recorded: `auth.success`,
+  `admin.login`, `otp.use`, `otp.expire`, `key.generate`, `key.load`,
+  `key.destroy` and `ca.health-change` (the last only with `[ha].enabled`).
+  `admin.login` is recorded for every admin API request with an accepted
+  credential, because that API has no sessions. Expect more rows per request
+  when sizing audit storage.
 - `[dogtag] agent_key_file` accepts a `pkcs11:` URI. These Dogtag connections
   use rustls and trust only `ca_cert_file`.
 
@@ -34,6 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `audit.log` in `/var/log/kipuka` that other programs had written, and could
   not be turned off. **Setting any of these keys, even to its old default, is
   now a startup error naming the key.**
+- The audit event type `admin.logout`, which could not occur: the admin API has
+  no sessions to end.
 
 ### Security
 
@@ -49,6 +57,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A successful client authentication resets the count behind
+  `[audit] alarm_threshold`. The count never reset, so with
+  `alarm_action = "halt"` ten lockouts over the life of the process, however
+  far apart, stopped all issuance. Admin API requests and unauthenticated
+  endpoints do not reset it.
+- CRL regeneration failed for a CA once one of its certificates had been
+  revoked, because the stored RFC 3339 revocation time was copied into the CRL
+  unconverted. Reason codes set through the admin API now reach the CRL too;
+  they were all written as `unspecified`.
+- CMP revocation (`rr`) stores the revocation time.
 - CoAP refusals that were never audited now are, as `enroll.reject`: a missing
   client certificate, a revoked one, a label that forbids mTLS, and every
   refused server-side key generation. Successful CoAP key generation is audited

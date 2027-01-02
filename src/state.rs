@@ -172,6 +172,22 @@ impl AppState {
         .await;
     }
 
+    /// Record that a client authenticated (NIAP CA PP FAU_GEN.1).
+    ///
+    /// Call once per authenticated request, after every check on the
+    /// credential has passed. This also resets the consecutive-violation
+    /// counter behind the FAU_ARP.1 alarm.
+    pub async fn record_auth_success(&self, identity: &str, method: &str) {
+        crate::audit::record(
+            &self.db,
+            &self.audit,
+            crate::audit::AuditEvent::new(crate::audit::AuditEventType::AuthSuccess)
+                .with_operator(identity)
+                .with_detail(format!("method={method}")),
+        )
+        .await;
+    }
+
     /// Map a string event type to its [`crate::audit::AuditEventType`].
     ///
     /// Unrecognised types default to

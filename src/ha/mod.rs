@@ -91,6 +91,8 @@ pub fn build_manager(
     config: Arc<crate::config::Config>,
     cas: Arc<indexmap::IndexMap<String, Arc<crate::state::CaState>>>,
     hsm: Option<Arc<kipuka_hsm::HsmContext>>,
+    db: sqlx::AnyPool,
+    audit: Arc<crate::audit::AuditState>,
 ) -> Option<Arc<HaManager>> {
     let ha = config.ha.as_ref().filter(|ha| ha.enabled)?;
     let connections = config
@@ -127,6 +129,7 @@ pub fn build_manager(
     let mut manager = HaManager::new(pool, health_config);
     manager.health_checker = manager
         .health_checker
-        .with_local(Arc::new(health::LocalProbeContext { config, cas, hsm }));
+        .with_local(Arc::new(health::LocalProbeContext { config, cas, hsm }))
+        .with_audit(db, audit);
     Some(Arc::new(manager))
 }

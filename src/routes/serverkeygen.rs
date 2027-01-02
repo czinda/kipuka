@@ -20,6 +20,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use zeroize::Zeroizing;
 
+use crate::audit::{AuditEvent, AuditEventType};
 use crate::auth::EstAuth;
 use crate::error::KipukaError;
 use crate::routes::LabelExtractor;
@@ -257,6 +258,15 @@ pub async fn post_serverkeygen(
             )
             .await
             .map_err(|e| KipukaError::Ca(format!("SSKG enrollment failed: {e}")))?;
+        record_key_event(
+            &state,
+            AuditEventType::KeyGenerate,
+            ca_id,
+            identity,
+            "dogtag",
+            &key_type,
+        )
+        .await;
 
         // Get cert + private key. Two paths:
         // Path A: PKCS#12 in the enrollment output (single-step auto-approve)
@@ -434,10 +444,9 @@ pub async fn post_serverkeygen(
     );
 
     // Step 2: Generate the key pair.
-    let keygen_config = keygen_config(&state);
-    let keygen_result =
-        crate::ca::keygen::generate_key_pair(&key_type, &keygen_config, state.hsm.as_deref())
-            .map_err(|e| KipukaError::Ca(format!("key generation failed: {e}")))?;
+    let keygen_result = generate_subscriber_key(&state, ca_id, identity, &key_type)
+        .await
+        .map_err(|e| KipukaError::Ca(format!("key generation failed: {e}")))?;
 
     // Step 3: Extract the subject from the template CSR and build a new CSR
     // with the generated public key, signed by the generated private key.
@@ -573,7 +582,7 @@ pub(crate) fn reject_local_kem_key_type(
 /// `KeyGenConfig::default()`, which hardcoded `use_hsm: false` with no
 /// configuration path to change it, so the HSM key-generation branch was
 /// unreachable no matter how the token was set up.
-pub(crate) fn keygen_config(state: &AppState) -> crate::ca::keygen::KeyGenConfig {
+fn keygen_config(state: &AppState) -> crate::ca::keygen::KeyGenConfig {
     crate::ca::keygen::KeyGenConfig {
         use_hsm: state
             .config
@@ -582,6 +591,62 @@ pub(crate) fn keygen_config(state: &AppState) -> crate::ca::keygen::KeyGenConfig
             .is_some_and(|hsm| hsm.serverkeygen),
         ..crate::ca::keygen::KeyGenConfig::default()
     }
+}
+
+/// Generate a subscriber key pair and audit it (NIAP CA PP FAU_GEN.1).
+///
+/// Every transport generates local keys through this function, so each one
+/// records `key.generate`, and `key.destroy` once the token's copy is gone.
+pub(crate) async fn generate_subscriber_key(
+    state: &AppState,
+    ca_id: &str,
+    identity: &str,
+    key_type: &crate::ca::keygen::KeyType,
+) -> Result<crate::ca::keygen::KeyGenResult, crate::ca::keygen::KeyGenError> {
+    let config = keygen_config(state);
+    let backend = if config.use_hsm { "hsm" } else { "software" };
+    let generated = crate::ca::keygen::generate_key_pair(key_type, &config, state.hsm.as_deref())?;
+    record_key_event(
+        state,
+        AuditEventType::KeyGenerate,
+        ca_id,
+        identity,
+        backend,
+        key_type,
+    )
+    .await;
+    if generated.token_key_destroyed {
+        record_key_event(
+            state,
+            AuditEventType::KeyDestroy,
+            ca_id,
+            identity,
+            backend,
+            key_type,
+        )
+        .await;
+    }
+    Ok(generated)
+}
+
+/// Audit one step in the life of a subscriber key.
+async fn record_key_event(
+    state: &AppState,
+    event_type: AuditEventType,
+    ca_id: &str,
+    identity: &str,
+    backend: &str,
+    key_type: &crate::ca::keygen::KeyType,
+) {
+    crate::audit::record(
+        &state.db,
+        &state.audit,
+        AuditEvent::new(event_type)
+            .with_ca_id(ca_id)
+            .with_operator(identity)
+            .with_detail(format!("backend={backend}, key_type={key_type:?}")),
+    )
+    .await;
 }
 
 /// Prepare the private-key part of a `/serverkeygen` response.
