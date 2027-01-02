@@ -170,10 +170,10 @@ pub struct EstConfig {
     #[serde(default = "bool_true")]
     pub csrattrs: bool,
 
-    /// Default enrollment profile applied when no label is specified.
-    ///
-    /// When absent, enrollment requests without a label use the default
-    /// CA and authentication policy.
+    /// Accepted for compatibility but has no effect: there are no named
+    /// profiles.  Setting it logs a warning at startup.  Requests without a
+    /// label use the default CA, whose `[[ca]]` entry sets
+    /// `extended_key_usage`.
     #[serde(default)]
     pub default_profile: Option<String>,
 
@@ -332,6 +332,14 @@ pub struct EstLabelConfig {
     ///
     /// Overrides the CA's default `validity_days` for this label.
     pub max_validity_days: Option<u32>,
+
+    /// Extended Key Usage of certificates issued under this label.
+    ///
+    /// Replaces the CA's `extended_key_usage`; see
+    /// [`CaConfig::extended_key_usage`](super::CaConfig::extended_key_usage)
+    /// for the allowed values.  When absent, the CA's list applies.
+    #[serde(default)]
+    pub extended_key_usage: Option<Vec<super::ExtendedKeyUsage>>,
 
     /// Enable disconnected mode for this specific label.
     /// Overrides the global `[est].disconnected` setting.

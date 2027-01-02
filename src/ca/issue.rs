@@ -386,6 +386,30 @@ impl Default for EnrollmentProfile {
     }
 }
 
+impl EnrollmentProfile {
+    /// The profile for a certificate signed locally by `ca`.
+    ///
+    /// Every direct-signing route builds its profile here, so operator policy
+    /// applies the same way on each transport.  `label_usage` is the EST
+    /// label's `extended_key_usage`; pass `None` where the protocol has no
+    /// label.
+    pub fn for_ca(
+        ca: &crate::state::CaState,
+        ca_cfg: &crate::config::CaConfig,
+        label_usage: Option<&[crate::config::ExtendedKeyUsage]>,
+    ) -> Self {
+        Self {
+            max_validity_days: ca.validity_days.min(cab_forum_max_validity_days()),
+            extended_key_usage: ca_cfg
+                .effective_extended_key_usage(label_usage)
+                .iter()
+                .map(|usage| usage.as_str().to_string())
+                .collect(),
+            ..Self::default()
+        }
+    }
+}
+
 /// DER-encoded TLS Feature Extension value for must-staple certificates.
 ///
 /// RFC 7633 Section 4 / RFC 6066 Section 8:

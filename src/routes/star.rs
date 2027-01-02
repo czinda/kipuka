@@ -167,7 +167,11 @@ pub async fn post_star_order(
                     KipukaError::BadRequest("STAR lifetime exceeds timestamp range".into())
                 })?,
         ),
-        ..Default::default()
+        ..crate::ca::issue::EnrollmentProfile::for_ca(
+            ca,
+            ca_cfg,
+            label.extended_key_usage.as_deref(),
+        )
     };
     crate::audit::record_checked(
         &state.db,

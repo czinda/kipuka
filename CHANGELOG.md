@@ -22,6 +22,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and only ML-DSA client certificates need one. `true` requires a SAN on both,
   `false` on neither. Independent of `require_san_match`, which still needs the
   identity in a SAN.
+- `extended_key_usage` on `[[ca]]` and `[[est.label]]`: `"serverAuth"`,
+  `"clientAuth"` or both, for certificates signed by a local or HSM-held CA on
+  every transport. With `clientAuth`, a certificate from `/simpleenroll` can
+  authenticate `/simplereenroll`. The default stays `["serverAuth"]`, and a CA
+  with `cab_forum_compliant = true` accepts nothing else.
+- Startup warnings when `clientAuth` issuance is combined with admin mTLS, when
+  `extended_key_usage` is set with `[dogtag]`, and when `[est] default_profile`,
+  which has never had an effect, is set.
 - ML-DSA-44/65/87 TLS server keys on a PKCS#11 token.
 - `[dogtag] agent_key_file` accepts a `pkcs11:` URI. These Dogtag connections
   use rustls and trust only `ca_cert_file`.

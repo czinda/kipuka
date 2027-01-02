@@ -177,12 +177,11 @@ pub async fn post_simplereenroll(
     let resolved_key = crate::ca::issue::resolve_signing_key(ca_cfg, state.hsm.as_ref()).await?;
 
     // Build the enrollment profile.
-    let profile = crate::ca::issue::EnrollmentProfile {
-        max_validity_days: ca
-            .validity_days
-            .min(crate::ca::issue::cab_forum_max_validity_days()),
-        ..crate::ca::issue::EnrollmentProfile::default()
-    };
+    let profile = crate::ca::issue::EnrollmentProfile::for_ca(
+        ca,
+        ca_cfg,
+        label.extended_key_usage.as_deref(),
+    );
 
     // Issue the renewed certificate.
     let result = match crate::ca::issue::issue_certificate(

@@ -49,6 +49,10 @@ is_default = true
 cert_file = "/etc/kipuka/ca/ca.pem"
 key_file = "/etc/kipuka/ca/ca.key"
 validity_days = 90
+# Extended Key Usage of issued certificates: "serverAuth", "clientAuth" or both.
+# The default, serverAuth only, suits public TLS servers but cannot authenticate
+# /simplereenroll. An [[est.label]] can set its own list.
+# extended_key_usage = ["serverAuth", "clientAuth"]
 
 [audit]
 enabled = true

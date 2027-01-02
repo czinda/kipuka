@@ -39,6 +39,12 @@ described working code as absent.
 ## Architecture
 - Workspace with internal crates: kipuka-est, kipuka-hsm, kipuka-otp, kipuka-util, kipuka-dogtag, kipuka-coap (plus kipuka-cli, kipuka-keygen)
 - ✅ EST operations: /cacerts, /simpleenroll, /simplereenroll, /csrattrs
+- ✅ Extended Key Usage of locally signed certificates — `extended_key_usage` on `[[est.label]]`,
+  else `[[ca]]`, else `["serverAuth"]` (Chrome Root Program; do not change the default). Only
+  `serverAuth`/`clientAuth` are allowed. A certificate needs `clientAuth` to renew through
+  /simplereenroll; `tests/reenroll_client_auth.rs` covers this through the real binary's TLS
+  listener. Direct-signing routes must build profiles with `EnrollmentProfile::for_ca`.
+  `[est].default_profile` is parsed but has no effect — there are no named profiles.
 - ✅ /serverkeygen — generates a real server-side key pair and returns it with the issued
   certificate as `multipart/mixed` (RFC 7030 §4.4). Three backends: Dogtag CA SSKG profile
   with KRA archival, local software, and local HSM (`[hsm].serverkeygen`, keys generated in

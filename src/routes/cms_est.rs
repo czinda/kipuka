@@ -193,7 +193,7 @@ pub async fn post_cms_simpleenroll(
     // that client-caused rejection as enroll.reject before returning, so the
     // CMS-EST transport is audited exactly like the direct HTTP path (NIAP
     // FAU_GEN.1).
-    let cert_der = match issue_certificate_from_csr(&state, ca_id, csr_der).await {
+    let cert_der = match issue_certificate_from_csr(&state, &label, csr_der).await {
         Ok(cert_der) => cert_der,
         Err(e) => {
             if matches!(e, KipukaError::BadRequest(_)) {
@@ -364,7 +364,7 @@ pub async fn post_cms_simplereenroll(
     // Re-enrollment uses the same certificate issuance path as simple enrollment;
     // the authentication difference is that the CMS signer cert IS the existing
     // certificate being renewed (verified above via CMS SignedData).
-    let cert_der = match issue_certificate_from_csr(&state, ca_id, csr_der).await {
+    let cert_der = match issue_certificate_from_csr(&state, &label, csr_der).await {
         Ok(cert_der) => cert_der,
         Err(e) => {
             // Client-caused rejection (bad CSR/PoP) → audit enroll.reject.
@@ -509,7 +509,7 @@ pub async fn post_cms_serverkeygen(
         &generated.public_key_der,
         &generated.private_key_der,
     )?;
-    let cert_der = issue_certificate_from_csr(&state, ca_id, &new_csr).await?;
+    let cert_der = issue_certificate_from_csr(&state, &label, &new_csr).await?;
     let certificates = super::cacerts::build_certs_only_pkcs7(&[cert_der])?;
     let key_and_cert =
         super::serverkeygen::build_multipart_response(&certificates, &generated.private_key_der);
@@ -713,7 +713,7 @@ pub async fn post_cms_fullcmc(
                 &label.enroll_policy(),
             )
             .map_err(KipukaError::Forbidden)?;
-            match issue_certificate_from_csr(&state, ca_id, &entry.der).await {
+            match issue_certificate_from_csr(&state, &label, &entry.der).await {
                 Ok(cert) => {
                     issued_certs.push(cert);
                     body_part_ids.push(body_part_id);
@@ -827,9 +827,10 @@ fn build_cms_response(status: StatusCode, body: &[u8]) -> Result<Response, Kipuk
 /// is offline.
 async fn issue_certificate_from_csr(
     state: &AppState,
-    ca_id: &str,
+    label: &LabelExtractor,
     csr_der: &[u8],
 ) -> Result<Vec<u8>, KipukaError> {
+    let ca_id = label.ca_id();
     let ca = state.get_ca(ca_id).ok_or(KipukaError::NotFound)?;
 
     let ca_cfg = state
@@ -842,12 +843,11 @@ async fn issue_certificate_from_csr(
     // Resolve key material.
     let resolved_key = crate::ca::issue::resolve_signing_key(ca_cfg, state.hsm.as_ref()).await?;
 
-    let profile = crate::ca::issue::EnrollmentProfile {
-        max_validity_days: ca
-            .validity_days
-            .min(crate::ca::issue::cab_forum_max_validity_days()),
-        ..crate::ca::issue::EnrollmentProfile::default()
-    };
+    let profile = crate::ca::issue::EnrollmentProfile::for_ca(
+        ca,
+        ca_cfg,
+        label.extended_key_usage.as_deref(),
+    );
 
     let result = crate::ca::issue::issue_certificate(
         csr_der,
